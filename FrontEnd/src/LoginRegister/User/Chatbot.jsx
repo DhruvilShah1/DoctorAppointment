@@ -30,8 +30,13 @@ import dripDrop from "../../assets/drip_drop.mp3";
 import { useAuth } from "../../AuthProvider";
 
 // Backend configuration
-const BASE_URL = import.meta.env.PYTHON_URL;
-const CHAT_ENDPOINT = `${BASE_URL}/api/chat`;
+const PYTHON_BASE_URL = (
+  import.meta.env.VITE_PYTHON_URL ||
+  (import.meta.env.DEV ? "http://127.0.0.1:5000" : "")
+).replace(/\/+$/, "");
+const CHAT_ENDPOINT = PYTHON_BASE_URL
+  ? `${PYTHON_BASE_URL}/api/chat`
+  : null;
 
 const createId = () =>
   globalThis.crypto?.randomUUID?.() ??
@@ -366,6 +371,12 @@ const Chatbot = () => {
     abortControllerRef.current = controller;
 
     try {
+      if (!CHAT_ENDPOINT) {
+        throw new Error(
+          "Chat service is not configured. Set VITE_PYTHON_URL to the deployed Python API URL."
+        );
+      }
+
       const response = await fetch(CHAT_ENDPOINT, {
         method: "POST",
 

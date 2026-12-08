@@ -1498,16 +1498,6 @@ def warmup_models():
 
 if __name__ == "__main__":
 
-
-
-    threading.Thread(
-        target=warmup_models,
-        name="model-warmup",
-        daemon=True
-    ).start()
-
-
-
     app.run(
 
         host="0.0.0.0",

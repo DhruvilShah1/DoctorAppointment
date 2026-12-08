@@ -3,6 +3,7 @@
 Flask
 Flask-Cors
 python-dotenv
+gunicorn
 
 # PDF Processing
 PyMuPDF
@@ -16,6 +17,3 @@ langchain-core
 langchain-community
 langchain-text-splitters
 langchain-google-genai
-
-# Local Embeddings
-sentence-transformers

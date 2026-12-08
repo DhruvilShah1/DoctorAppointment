@@ -1,6 +1,6 @@
 
-import logging
 import os
+import shutil
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -9,24 +9,15 @@ from langchain_core.documents import Document
 
 from rag.embeddings import get_embedding_model
 
-logger = logging.getLogger(__name__)
-
 load_dotenv()
 
-VECTOR_DB_PATH = os.getenv(
-    "VECTOR_DB_PATH",
-    "vector_db"
-)
+VECTOR_DB_PATH = os.getenv("VECTOR_DB_PATH", "vector_db")
 
 
 def create_vector_store(
     chunks: list[Document],
     save: bool = True
 ) -> FAISS:
-    """
-    Create a FAISS vector database from document chunks.
-    """
-
     if not chunks:
         raise ValueError("No document chunks provided.")
 
@@ -38,8 +29,6 @@ def create_vector_store(
             embedding=embeddings
         )
 
-        logger.info("FAISS vector database created successfully.")
-
         if save:
             save_vector_store(vector_store)
 
@@ -47,7 +36,7 @@ def create_vector_store(
 
     except Exception as error:
         raise RuntimeError(
-            f"Failed to create FAISS vector database: {error}"
+            f"Failed to create FAISS database: {error}"
         ) from error
 
 
@@ -55,19 +44,9 @@ def save_vector_store(
     vector_store: FAISS,
     path: str = VECTOR_DB_PATH
 ) -> None:
-    """
-    Save the FAISS index and document metadata locally.
-    """
-
     try:
-        Path(path).mkdir(
-            parents=True,
-            exist_ok=True
-        )
-
+        Path(path).mkdir(parents=True, exist_ok=True)
         vector_store.save_local(path)
-
-        logger.info("FAISS database saved at: %s", path)
 
     except Exception as error:
         raise RuntimeError(
@@ -78,17 +57,10 @@ def save_vector_store(
 def load_vector_store(
     path: str = VECTOR_DB_PATH
 ) -> FAISS:
-    """
-    Load an existing FAISS vector database.
-    """
+    directory = Path(path)
 
-    if not Path(path).exists():
-        raise FileNotFoundError(
-            f"FAISS database not found at: {path}"
-        )
-
-    index_file = Path(path) / "index.faiss"
-    metadata_file = Path(path) / "index.pkl"
+    index_file = directory / "index.faiss"
+    metadata_file = directory / "index.pkl"
 
     if not index_file.exists() or not metadata_file.exists():
         raise FileNotFoundError(
@@ -99,32 +71,22 @@ def load_vector_store(
 
     try:
         vector_store = FAISS.load_local(
-            folder_path=path,
+            folder_path=str(directory),
             embeddings=embeddings,
             allow_dangerous_deserialization=True
         )
 
-        index_dimension = getattr(
-            getattr(vector_store, "index", None),
-            "d",
-            None
-        )
+        index_dimension = vector_store.index.d
         embedding_dimension = len(
             embeddings.embed_query("Medical RAG test")
         )
 
-        if (
-            index_dimension is not None
-            and index_dimension != embedding_dimension
-        ):
+        if index_dimension != embedding_dimension:
             raise RuntimeError(
-                "FAISS index dimension mismatch: "
-                f"index={index_dimension}, "
+                f"FAISS dimension mismatch: index={index_dimension}, "
                 f"embedding={embedding_dimension}. "
-                "Re-ingest the medical PDFs to rebuild the index."
+                "Re-ingest your PDFs."
             )
-
-        logger.info("FAISS database loaded successfully.")
 
         return vector_store
 
@@ -139,10 +101,6 @@ def search_similar_documents(
     vector_store: FAISS = None,
     k: int = 5
 ) -> list[Document]:
-    """
-    Search FAISS for the most relevant medical chunks.
-    """
-
     if not query or not query.strip():
         raise ValueError("Search query cannot be empty.")
 
@@ -153,12 +111,7 @@ def search_similar_documents(
         vector_store = load_vector_store()
 
     try:
-        results = vector_store.similarity_search(
-            query=query,
-            k=k
-        )
-
-        return results
+        return vector_store.similarity_search(query=query, k=k)
 
     except Exception as error:
         raise RuntimeError(
@@ -171,11 +124,6 @@ def search_with_scores(
     vector_store: FAISS = None,
     k: int = 5
 ) -> list[tuple[Document, float]]:
-    """
-    Search FAISS and return documents with distance scores.
-    Lower distance generally means greater similarity.
-    """
-
     if not query or not query.strip():
         raise ValueError("Search query cannot be empty.")
 
@@ -186,12 +134,10 @@ def search_with_scores(
         vector_store = load_vector_store()
 
     try:
-        results = vector_store.similarity_search_with_score(
+        return vector_store.similarity_search_with_score(
             query=query,
             k=k
         )
-
-        return results
 
     except Exception as error:
         raise RuntimeError(
@@ -202,15 +148,7 @@ def search_with_scores(
 def delete_vector_store(
     path: str = VECTOR_DB_PATH
 ) -> None:
-    """
-    Delete the local FAISS database directory.
-    """
-
-    import shutil
-
     directory = Path(path)
 
     if directory.exists() and directory.is_dir():
         shutil.rmtree(directory)
-
-        logger.info("FAISS database deleted: %s", path)

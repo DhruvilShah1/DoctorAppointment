@@ -1,73 +1,82 @@
 
 import os
 
+from dotenv import load_dotenv
 from langchain_core.embeddings import Embeddings
-from sentence_transformers import SentenceTransformer
+from langchain_google_genai import GoogleGenerativeAIEmbeddings
 
+load_dotenv()
 
 MODEL_NAME = os.getenv(
     "EMBEDDING_MODEL",
-    "sentence-transformers/all-MiniLM-L6-v2"
+    "models/gemini-embedding-001"
 )
 
 
-class SentenceTransformerEmbeddings(Embeddings):
-    """LangChain-compatible embeddings backed by SentenceTransformers."""
+class GeminiEmbeddings(Embeddings):
+    """LangChain-compatible Google Gemini embeddings."""
 
     def __init__(self, model_name: str = MODEL_NAME):
-        self.model_name = model_name
-        self.model = SentenceTransformer(model_name)
+        api_key = os.getenv("GEMINI_API_KEY")
 
-    def embed_documents(self, texts: list[str]) -> list[list[float]]:
-        vectors = self.model.encode(
-            texts,
-            normalize_embeddings=True,
-            convert_to_numpy=True
+        if not api_key:
+            raise RuntimeError(
+                "GEMINI_API_KEY is missing from the .env file."
+            )
+
+        self.model_name = model_name
+
+        self.model = GoogleGenerativeAIEmbeddings(
+            model=model_name,
+            google_api_key=api_key
         )
-        return vectors.tolist()
+
+    def embed_documents(
+        self,
+        texts: list[str]
+    ) -> list[list[float]]:
+        if not texts:
+            return []
+
+        return self.model.embed_documents(texts)
 
     def embed_query(self, text: str) -> list[float]:
-        vector = self.model.encode(
-            text,
-            normalize_embeddings=True,
-            convert_to_numpy=True
-        )
-        return vector.tolist()
+        if not text or not text.strip():
+            raise ValueError("Query cannot be empty.")
+
+        return self.model.embed_query(text)
 
 
 _embedding_model = None
 
 
-def get_embedding_model() -> SentenceTransformerEmbeddings:
-    """Initialize and cache the local SentenceTransformers embedding model."""
+def get_embedding_model() -> GeminiEmbeddings:
+    """Initialize and cache Gemini embeddings."""
 
     global _embedding_model
 
     if _embedding_model is None:
         try:
-            _embedding_model = SentenceTransformerEmbeddings(MODEL_NAME)
+            _embedding_model = GeminiEmbeddings(MODEL_NAME)
+
         except Exception as error:
             raise RuntimeError(
-                f"Failed to initialize embedding model: {error}"
+                f"Failed to initialize Gemini embedding model: {error}"
             ) from error
 
     return _embedding_model
 
 
-def generate_embeddings(texts: list[str]) -> list[list[float]]:
-    """
-    Convert multiple text chunks into numerical vectors.
-    """
+def generate_embeddings(
+    texts: list[str]
+) -> list[list[float]]:
+    """Generate embeddings for document chunks."""
 
     if not texts:
         raise ValueError("No text provided for embedding.")
 
-    embeddings = get_embedding_model()
-
     try:
-        vectors = embeddings.embed_documents(texts)
-
-        return vectors
+        return get_embedding_model().embed_documents(texts)
 
     except Exception as error:
         raise RuntimeError(
@@ -76,19 +85,13 @@ def generate_embeddings(texts: list[str]) -> list[list[float]]:
 
 
 def generate_query_embedding(query: str) -> list[float]:
-    """
-    Convert a user's question into a numerical vector.
-    """
+    """Generate an embedding for a user's question."""
 
     if not query or not query.strip():
         raise ValueError("Query cannot be empty.")
 
-    embeddings = get_embedding_model()
-
     try:
-        vector = embeddings.embed_query(query)
-
-        return vector
+        return get_embedding_model().embed_query(query)
 
     except Exception as error:
         raise RuntimeError(
@@ -97,9 +100,7 @@ def generate_query_embedding(query: str) -> list[float]:
 
 
 def get_embedding_dimension() -> int:
-    """
-    Return the embedding vector dimension.
-    """
+    """Return the Gemini embedding vector dimension."""
 
     embeddings = get_embedding_model()
 
