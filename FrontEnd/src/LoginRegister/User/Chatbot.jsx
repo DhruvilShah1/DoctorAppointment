@@ -370,7 +370,7 @@ const Chatbot = () => {
     try {
       if (!CHAT_ENDPOINT) {
         throw new Error(
-          "Chat service is not configured. Set VITE_PYTHON_URL to the deployed Python API URL."
+          "Chat service is not configured. Set PYTHON_URL to the deployed Python API URL."
         );
       }
 
