@@ -30,7 +30,7 @@ import dripDrop from "../../assets/drip_drop.mp3";
 import { useAuth } from "../../AuthProvider";
 
 // Backend configuration
-const PYTHON_BASE_URL = ( import.meta.env.PYTHON_URL ).replace(/\/+$/, "");
+const PYTHON_BASE_URL = import.meta.env.PYTHON_URL 
 const CHAT_ENDPOINT = PYTHON_BASE_URL
   ? `${PYTHON_BASE_URL}/api/chat`
   : null;
