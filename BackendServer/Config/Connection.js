@@ -8,7 +8,9 @@ export const connectDB = async () => {
       throw new Error("MONGODB_URI is missing");
     }
 
-    await mongoose.connect(uri);
+    await mongoose.connect(uri, {
+      dbName: "test"
+    });
 
     console.log("✅ MongoDB connected successfully");
 
