@@ -8,7 +8,6 @@ python-dotenv
 PyMuPDF
 
 # Vector Database
-numpy
 faiss-cpu
 
 # LangChain Framework
