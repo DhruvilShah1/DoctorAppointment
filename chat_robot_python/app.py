@@ -2,12 +2,18 @@
 import os
 import json
 import time
+import logging
 import threading
 
 from pathlib import Path
 from datetime import datetime, timezone
 
 
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)s | %(message)s"
+)
+logger = logging.getLogger(__name__)
 
 if __name__ == "__main__":
     print("Loading Medical RAG application...", flush=True)
@@ -24,7 +30,6 @@ from flask import (
 from flask_cors import CORS
 from dotenv import load_dotenv
 from werkzeug.utils import secure_filename
-from langchain_google_genai import ChatGoogleGenerativeAI
 
 
 # ==================================================
@@ -90,22 +95,6 @@ LLM_TEMPERATURE = float(os.getenv("LLM_TEMPERATURE", "0.1"))
 MAX_CONTENT_LENGTH = (
     int(os.getenv("MAX_UPLOAD_MB", "50")) * 1024 * 1024
 )
-
-
-# ==================================================
-# 2. IMPORT RAG MODULES
-# ==================================================
-
-from rag.pdf_loader import load_pdfs
-
-from rag.text_splitter import split_documents
-
-from rag.vector_store import (
-    create_vector_store,
-    load_vector_store
-)
-
-from rag.retriever import MedicalRetriever
 
 
 # ==================================================
@@ -207,6 +196,8 @@ not making the answer sound complete.
 def create_gemini_model():
     if not GEMINI_API_KEY:
         raise RuntimeError("GEMINI_API_KEY is missing from the .env file.")
+    from langchain_google_genai import ChatGoogleGenerativeAI
+
     return ChatGoogleGenerativeAI(
         model=GEMINI_MODEL,
         api_key=GEMINI_API_KEY,
@@ -243,6 +234,8 @@ def get_vector_store():
     """Return the shared FAISS index, loading it on first use."""
 
     global vector_store
+
+    from rag.vector_store import load_vector_store
 
     with vector_store_lock:
 
@@ -375,6 +368,8 @@ def get_retrieved_context(
     - Source formatting
     - Total retrieval pipeline
     """
+
+    from rag.retriever import MedicalRetriever
 
     total_start = time.perf_counter()
 
@@ -633,6 +628,9 @@ def ingest():
         }), 409
 
     try:
+        from rag.pdf_loader import load_pdfs
+        from rag.text_splitter import split_documents
+        from rag.vector_store import create_vector_store
 
         # ------------------------------------------
         # SAVE UPLOADED PDF FILES
@@ -1366,23 +1364,26 @@ def warmup_models():
     try:
         store = get_vector_store()
         store.embedding_function.embed_query("medical information")
+        logger.info("Embedding startup warmup completed.")
 
-    except FileNotFoundError:
-        pass
+    except FileNotFoundError as error:
+        logger.warning("Embedding startup warmup skipped: %s", error)
 
     except Exception:
-        pass
+        logger.exception("Embedding startup warmup failed.")
 
     try:
         get_gemini_model().invoke("Reply with OK.")
+        logger.info("Gemini startup warmup completed.")
 
     except Exception:
-        pass
+        logger.exception("Gemini startup warmup failed.")
 
 
 if __name__ == "__main__":
+    port = int(os.getenv("PORT", "5000"))
 
-
+    logger.info("Starting Medical RAG application on 0.0.0.0:%s", port)
 
     threading.Thread(
         target=warmup_models,
@@ -1390,16 +1391,11 @@ if __name__ == "__main__":
         daemon=True
     ).start()
 
-
+    logger.info("Model warmup started in the background.")
 
     app.run(
-
         host="0.0.0.0",
-
-        port=5000,
-
+        port=port,
         debug=False,
-
         threaded=True
-
     )
