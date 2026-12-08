@@ -32,13 +32,18 @@ connectDB();
 
 
 
-const allowedOrigins =
-  process.env.ALLOWED_ORIGINS
-    ? process.env.ALLOWED_ORIGINS.split(",").map((o) => o.trim())
-    : [
-        "http://localhost:5173",
-        "https://doctor-appointment-kohl-phi.vercel.app",
-      ];
+const allowedOrigins = [
+  "http://localhost:5173",
+  "https://doctor-appointment-kohl-phi.vercel.app",
+  ...(process.env.FRONTEND_URL
+    ? [process.env.FRONTEND_URL.replace(/\/+$/, "")]
+    : []),
+  ...(process.env.ALLOWED_ORIGINS
+    ? process.env.ALLOWED_ORIGINS.split(",").map((origin) =>
+        origin.trim().replace(/\/+$/, "")
+      )
+    : []),
+].filter((origin, index, origins) => origin && origins.indexOf(origin) === index);
 
 app.use(
   cors({

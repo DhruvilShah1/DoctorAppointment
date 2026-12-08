@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import React, { useEffect, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import { toast } from "react-toastify";
 import BASE_URL from "../config/api.js";
 import { useAuth } from "../../AuthProvider";
@@ -10,65 +10,59 @@ const UserLogin = () => {
 
 
   const navigate = useNavigate();
-  const { setUser } = useAuth();
-  const [loginBButton , setLoading] = useState(false)
+  const location = useLocation();
+  const { setUser, setAccessToken } = useAuth();
+  const [loginBButton, setLoading] = useState(false);
+  const [Form, setForm] = useState({ email: "", password: "" });
 
-    const [Form , setForm] = useState({
-        email : "" , password : ""
-    })
+  useEffect(() => {
+    const authError = new URLSearchParams(location.search).get("authError");
+    if (!authError) return;
 
+    toast.error(
+      authError === "google_unavailable"
+        ? "Google sign-in is not configured on the server."
+        : "Google sign-in failed. Please try again or use your password."
+    );
+    navigate("/login", { replace: true });
+  }, [location.search, navigate]);
 
+  const Login = async (e) => {
+    e.preventDefault();
+    setLoading(true);
 
-      const Login = (e) => {
-            e.preventDefault();
-            setLoading(true)
+    try {
+      const response = await fetch(`${BASE_URL}/api/login/user`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(Form),
+      });
+      const data = await response.json().catch(() => ({}));
 
-            
-    
-fetch(`${BASE_URL}/api/login/user`, {
-                method : "POST" , 
-                 credentials: "include",
-                 headers: {
-        "Content-Type": "application/json",
-      },
-                body : JSON.stringify(Form)
-            })
-            .then(res => res.json())
-            .then(data => {
-                if(data.info){
-                    toast.info(data.info)
-                    setLoading(false)
-                    return;
-                }
-    
-                 if(data.error){
-                    setLoading(false)
-                    toast.info(data.error)
-                    return;
-                }
-                              setLoading(false)
-       setUser(data.user);
+      if (!response.ok) {
+        throw new Error(data.error || data.info || "Unable to sign in.");
+      }
 
-       toast.success(data.message)
+      setUser(data.user);
+      setAccessToken(data.accessToken);
+      toast.success(data.message);
 
-       const role  = data.user.role ; 
-     
-
-       if (role === 'user'){
-        setLoading(false)
-        navigate('/dashboard')
-       }else if (role === 'doctor'){
-                setLoading(false)
-
-          navigate('/doctor/profile')
-       }
-       else if (role === 'shopper'){
-                setLoading(false)
-
-        navigate('/dashboard/pharmacy/profile')
-       }
-            })
-        }
+      if (data.user.role === "doctor") {
+        navigate("/doctor/profile");
+      } else if (data.user.role === "shopper") {
+        navigate("/dashboard/pharmacy/profile");
+      } else if (data.user.role === "user") {
+        navigate("/dashboard");
+      } else {
+        navigate("/unauthorized");
+      }
+    } catch (error) {
+      toast.error(error.message || "Unable to sign in. Please try again.");
+    } finally {
+      setLoading(false);
+    }
+  };
 
   return (
     <main className="flex min-h-screen">
@@ -205,6 +199,7 @@ fetch(`${BASE_URL}/api/login/user`, {
           <div className="grid grid-cols-2 gap-3">
 
       <button
+  type="button"
   className="
     cursor-pointer
     flex

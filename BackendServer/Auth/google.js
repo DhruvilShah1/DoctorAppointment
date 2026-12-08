@@ -5,43 +5,61 @@ import User from "../Model/Users.js";
 
 dotenv.config();
 
-passport.use(
-  new GoogleStrategy(
-    {
-      clientID: process.env.GOOGLE_CLIENT_ID,
-      clientSecret: process.env.GOOGLE_CLIENT_SECRET,
-      callbackURL: process.env.CALLBACK_URL,
-    },
-    async (accessToken, refreshToken, profile, done) => {
-      try {
-        let user = await User.findOne({ googleId: profile.id });
+const backendUrl =
+  process.env.BACKEND_URL ||
+  process.env.RENDER_EXTERNAL_URL ||
+  (process.env.NODE_ENV === "production"
+    ? "https://doctorappointment-1-co0d.onrender.com"
+    : "http://localhost:5000");
 
-        if (!user) {
-          user = await User.create({
-            googleId: profile.id,
-            name: profile.displayName,
-            email: profile.emails[0].value,
-            password: Math.random().toString(36).slice(-8),
-            role: "user",
-            checked: true,
-          });
-        } else {
-          user.name = profile.displayName;
-          user.email = profile.emails[0].value;
-          user.password = Math.random().toString(36).slice(-8);
-          user.role = "user";
-          user.checked = true;
+const callbackURL =
+  process.env.CALLBACK_URL ||
+  `${backendUrl.replace(/\/+$/, "")}/api/auth/google/callback`;
 
-          await user.save();
-        }
-
-        return done(null, user);
-      } catch (error) {
-        return done(error, null);
-      }
-    }
-  )
+export const googleAuthConfigured = Boolean(
+  process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET
 );
+
+if (googleAuthConfigured) {
+  passport.use(
+    new GoogleStrategy(
+      {
+        clientID: process.env.GOOGLE_CLIENT_ID,
+        clientSecret: process.env.GOOGLE_CLIENT_SECRET,
+        callbackURL,
+      },
+      async (accessToken, refreshToken, profile, done) => {
+        try {
+          const email = profile.emails?.[0]?.value?.trim().toLowerCase();
+          if (!email) {
+            return done(new Error("Google did not provide an email address"));
+          }
+
+          let user = await User.findOne({
+            $or: [{ googleId: profile.id }, { email }],
+          });
+
+          if (!user) {
+            user = await User.create({
+              googleId: profile.id,
+              name: profile.displayName || email,
+              email,
+              role: "user",
+              checked: true,
+            });
+          } else if (!user.googleId) {
+            user.googleId = profile.id;
+            await user.save();
+          }
+
+          return done(null, user);
+        } catch (error) {
+          return done(error);
+        }
+      }
+    )
+  );
+}
 
 passport.serializeUser((user, done) => {
   done(null, user.id);
@@ -49,11 +67,8 @@ passport.serializeUser((user, done) => {
 
 passport.deserializeUser(async (id, done) => {
   try {
-    const user = await User.findById(id);
-    done(null, user);
-  } catch (err) {
-    done(err, null);
+    done(null, await User.findById(id));
+  } catch (error) {
+    done(error);
   }
 });
-
-export default passport;

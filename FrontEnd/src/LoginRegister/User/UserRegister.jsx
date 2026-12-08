@@ -7,47 +7,39 @@ import { FcGoogle } from "react-icons/fc";
 const UserRegister = () => {
 
   const navigate = useNavigate();
-  const [loading , setLoading ] = useState(false)
+  const [loading, setLoading] = useState(false);
+  const [Form, setForm] = useState({
+    name: "",
+    email: "",
+    password: "",
+    checked: false,
+    role: "",
+  });
 
-    const [Form , setForm] = useState({
-        name : "" , email : "" , password : "" , checked: "" , role : ""
-    })
+  const Register = async (e) => {
+    e.preventDefault();
+    setLoading(true);
 
-    const Register = (e) => {
-        e.preventDefault();
-                  setLoading(true)
+    try {
+      const response = await fetch(`${BASE_URL}/api/register/user`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(Form),
+      });
+      const data = await response.json().catch(() => ({}));
 
+      if (!response.ok) {
+        throw new Error(data.error || data.info || "Unable to create the account.");
+      }
 
-        fetch(`${BASE_URL}/api/register/user`, {
-            method : "POST" , 
-             headers: {
-    "Content-Type": "application/json",
-  },
-            body : JSON.stringify(Form)
-        })
-        .then(res => res.json())
-        .then(data => {
-          
-            if(data.info){
-                toast.info(data.info)
-                return;
-            }
-
-             if(data.error){
-                 setLoading(false)
-                toast.info(data.error)
-                return;
-            }
-                              setLoading(false)
-
-   toast.success(data.message)
-
-   navigate("/login")
-
-
-
-        })
+      toast.success(data.message);
+      navigate("/login");
+    } catch (error) {
+      toast.error(error.message || "Unable to create the account. Please try again.");
+    } finally {
+      setLoading(false);
     }
+  };
 
   return (
     <main className="min-h-screen flex flex-col md:flex-row overflow-hidden bg-[#f8fafb] text-[#191c1d]">
@@ -158,6 +150,7 @@ const UserRegister = () => {
               <input
                 type="password"
                    value={Form.password}
+                minLength={8}
                 onChange={(e)=>{
                     setForm({
                         ...Form  ,
@@ -252,7 +245,7 @@ const UserRegister = () => {
             {/* Terms */}
             <div className="flex items-center gap-2">
               <input type="checkbox"
-                   value={Form.checked}
+                checked={Form.checked}
                 onChange={(e)=>{
                     setForm({
                         ...Form  ,

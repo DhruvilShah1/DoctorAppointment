@@ -2,10 +2,10 @@ import mongoose from "mongoose";
 
 export const connectDB = async () => {
   try {
-    const uri = process.env.MONGODB_URI;
+    const uri = process.env.MONGODB_URI || process.env.MONGODB_URL;
 
     if (!uri) {
-      throw new Error("MONGODB_URI is missing");
+      throw new Error("MONGODB_URI (or MONGODB_URL) is missing");
     }
 
     await mongoose.connect(uri, {

@@ -1,65 +1,34 @@
 import mongoose from "mongoose";
 
-const userDataSchema = new mongoose.Schema(
+const userSchema = new mongoose.Schema(
   {
-    ip: {
+    googleId: {
+      type: String,
+    },
+    name: {
       type: String,
       required: true,
+      trim: true,
     },
-
-    city: {
+    email: {
       type: String,
-      default: null,
+      required: true,
+      unique: true,
+      lowercase: true,
+      trim: true,
     },
-
-    region: {
+    password: {
       type: String,
-      default: null,
     },
-
-    country: {
+    role: {
       type: String,
-      default: null,
+      enum: ["user", "admin", "doctor", "shopper"],
+      default: "user",
     },
-
-    isp: {
-      type: String,
-      default: null,
-    },
-
-    latitude: {
-      type: Number,
-      default: null,
-    },
-
-    longitude: {
-      type: Number,
-      default: null,
-    },
-
-    page: {
-      type: String,
-      default: null,
-    },
-
-    userAgent: {
-      type: String,
-      default: null,
-    },
-
-    time: {
-      type: Date,
-      default: Date.now,
-    },
-
-    vercelCountry: {
-      type: String,
-      default: null,
-    },
-
-    vercelRegion: {
-      type: String,
-      default: null,
+    checked: {
+      type: Boolean,
+      required: true,
+      default: false,
     },
   },
   {
@@ -67,4 +36,4 @@ const userDataSchema = new mongoose.Schema(
   }
 );
 
-export default mongoose.model("UserData", userDataSchema, "user_data");
+export default mongoose.model("User", userSchema);

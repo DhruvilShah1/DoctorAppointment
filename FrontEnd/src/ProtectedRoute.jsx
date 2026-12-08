@@ -40,8 +40,12 @@ const ProtectedRoute = () => {
         if (data.ok && data.newAccessToken) {
           setAccessToken(data.newAccessToken);
 
+          const encodedPayload = data.newAccessToken
+            .split(".")[1]
+            .replace(/-/g, "+")
+            .replace(/_/g, "/");
           const payload = JSON.parse(
-            atob(data.newAccessToken.split(".")[1])
+            atob(encodedPayload.padEnd(Math.ceil(encodedPayload.length / 4) * 4, "="))
           );
 
           setUser({
