@@ -31,9 +31,7 @@ import { useAuth } from "../../AuthProvider";
 
 // Backend configuration
 const PYTHON_BASE_URL = (
-  import.meta.env.VITE_PYTHON_URL ||
-  (import.meta.env.DEV ? "http://127.0.0.1:5000" : "")
-).replace(/\/+$/, "");
+  import.meta.env.PYTHON_URL ).replace(/\/+$/, "");
 const CHAT_ENDPOINT = PYTHON_BASE_URL
   ? `${PYTHON_BASE_URL}/api/chat`
   : null;
