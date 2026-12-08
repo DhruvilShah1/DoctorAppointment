@@ -6,7 +6,8 @@ const RoleMiddleware = ({ allowedRoles }) => {
 
   if (!user) return <Navigate to="/login" />;
 
-  if (!allowedRoles.includes(user.role)) {
+  const role = typeof user.role === "string" ? user.role.trim().toLowerCase() : "";
+  if (!allowedRoles.includes(role)) {
     return <Navigate to="/unauthorized" />;
   }
 

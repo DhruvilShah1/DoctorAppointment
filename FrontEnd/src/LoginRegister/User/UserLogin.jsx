@@ -54,7 +54,12 @@ const UserLogin = () => {
         navigate("/dashboard/pharmacy/profile");
       } else if (data.user.role === "user") {
         navigate("/dashboard");
-      } else {
+
+      } 
+      else if (data.user.role === 'admin'){
+        navigate('/admin/rag')
+      }
+      else {
         navigate("/unauthorized");
       }
     } catch (error) {

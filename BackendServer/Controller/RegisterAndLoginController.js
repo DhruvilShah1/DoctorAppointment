@@ -15,11 +15,14 @@ const frontendUrl = (
 ).replace(/\/+$/, "");
 const secureCookies = frontendUrl.startsWith("https://");
 
+const normalizeRole = (role) =>
+  typeof role === "string" ? role.trim().toLowerCase() : "";
+
 const publicUser = (user) => ({
   id: user._id,
   name: user.name,
   email: user.email,
-  role: user.role,
+  role: normalizeRole(user.role),
 });
 
 const setAuthCookies = (res, accessToken, refreshToken) => {
@@ -45,7 +48,7 @@ const createAuthTokens = (user) => {
     id: user._id,
     name: user.name,
     email: user.email,
-    role: user.role,
+    role: normalizeRole(user.role),
   };
 
   return {
@@ -55,6 +58,8 @@ const createAuthTokens = (user) => {
 };
 
 const roleHome = (role) => {
+  role = normalizeRole(role);
+  if (role === "admin") return "/admin/rag";
   if (role === "doctor") return "/doctor/profile";
   if (role === "shopper") return "/dashboard/pharmacy/profile";
   return "/dashboard";
@@ -209,7 +214,7 @@ const RegisterAndLoginController = {
           id: decoded.id,
           name: decoded.name,
           email: decoded.email,
-          role: decoded.role,
+          role: normalizeRole(decoded.role),
         },
         accessTokenSecret,
         { expiresIn: "15m" }

@@ -3,6 +3,7 @@ import os
 import json
 import time
 import threading
+import hmac
 
 from pathlib import Path
 from datetime import datetime, timezone
@@ -18,13 +19,18 @@ from flask import (
     request,
     jsonify,
     Response,
-    stream_with_context
+    stream_with_context,
+    session,
+    g,
 )
 
 from flask_cors import CORS
 from dotenv import load_dotenv
 from werkzeug.utils import secure_filename
+import jwt
 from langchain_google_genai import ChatGoogleGenerativeAI
+from pymongo import MongoClient
+from pymongo.errors import PyMongoError
 
 
 # ==================================================
@@ -113,37 +119,28 @@ from rag.retriever import MedicalRetriever
 # ==================================================
 
 app = Flask(__name__)
+app.secret_key = os.getenv("FLASK_SECRET_KEY")
+if not app.secret_key:
+    raise RuntimeError("FLASK_SECRET_KEY must be set.")
 
-app.config["MAX_CONTENT_LENGTH"] = MAX_CONTENT_LENGTH
+app.config.update(
+    MAX_CONTENT_LENGTH=MAX_CONTENT_LENGTH,
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SECURE=os.getenv("SESSION_COOKIE_SECURE", "true").lower() == "true",
+    SESSION_COOKIE_SAMESITE=os.getenv("SESSION_COOKIE_SAMESITE", "None"),
+    PERMANENT_SESSION_LIFETIME=__import__("datetime").timedelta(hours=12),
+)
 
-# Comma-separated list of trusted frontend origins.
-configured_origins = [
-    origin.strip().rstrip("/")
-    for origin in os.getenv("CORS_ORIGINS", "").split(",")
-    if origin.strip()
-]
-allowed_origins = list(dict.fromkeys([
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
-    "https://doctor-appointment-kohl-phi.vercel.app",
-    *configured_origins,
-]))
+allowed_origins = os.getenv(
+    "CORS_ORIGINS",
+    "http://localhost:5173"
+)
 
 CORS(
     app,
-    resources={
-        r"/api/.*": {
-            "origins": allowed_origins,
-            "methods": ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-            "allow_headers": [
-                "Content-Type",
-                "Authorization",
-                "Accept",
-                "Cache-Control"
-            ],
-            "max_age": 600
-        }
-    }
+    resources={r"/api/*": {"origins": [x.strip() for x in allowed_origins.split(",") if x.strip()]}},
+    supports_credentials=True,
+    allow_headers=["Content-Type", "Authorization"],
 )
 
 
@@ -170,7 +167,334 @@ vector_store = None
 
 vector_store_lock = threading.RLock()
 
+
 ingestion_lock = threading.Lock()
+
+# ==================================================
+# 7A. ADMIN AUTHENTICATION, MONGODB CONTROL & METRICS
+# ==================================================
+
+MONGODB_URI = os.getenv("MONGODB_URI")
+MONGODB_DATABASE = os.getenv("MONGODB_DATABASE", "medical_rag")
+RAG_ADMIN_USERNAME = os.getenv("RAG_ADMIN_USERNAME")
+RAG_ADMIN_PASSWORD = os.getenv("RAG_ADMIN_PASSWORD")
+ACCESS_TOKEN_SECRET = os.getenv("ACCESS_TOKEN_SECRET")
+
+_mongo_client = None
+_mongo_lock = threading.Lock()
+_rag_enabled_memory = True
+_metrics_memory = []
+_rag_state_lock = threading.RLock()
+
+
+def get_mongo_database():
+    """Connect lazily; MongoDB is used for persistent RAG state and metrics."""
+    global _mongo_client
+    if not MONGODB_URI:
+        return None
+    with _mongo_lock:
+        if _mongo_client is None:
+            _mongo_client = MongoClient(
+                MONGODB_URI,
+                serverSelectionTimeoutMS=5000,
+                connectTimeoutMS=5000,
+            )
+        _mongo_client.admin.command("ping")
+        return _mongo_client[MONGODB_DATABASE]
+
+
+def get_rag_enabled():
+    """Read the shared on/off flag. In-memory fallback is for local development only."""
+    global _rag_enabled_memory
+    db = get_mongo_database()
+    if db is None:
+        return _rag_enabled_memory
+
+    doc = db.rag_settings.find_one({"_id": "main"})
+    if doc is None:
+        try:
+            db.rag_settings.insert_one({
+                "_id": "main",
+                "enabled": True,
+                "updated_at": datetime.now(timezone.utc),
+                "updated_by": "system",
+            })
+        except Exception:
+            pass
+        doc = db.rag_settings.find_one({"_id": "main"})
+    enabled = bool(doc.get("enabled", True)) if doc else True
+    with _rag_state_lock:
+        _rag_enabled_memory = enabled
+    return enabled
+
+
+def set_rag_enabled(enabled, updated_by="admin"):
+    global _rag_enabled_memory
+    enabled = bool(enabled)
+    db = get_mongo_database()
+    now = datetime.now(timezone.utc)
+    if db is not None:
+        db.rag_settings.update_one(
+            {"_id": "main"},
+            {"$set": {
+                "enabled": enabled,
+                "updated_at": now,
+                "updated_by": updated_by,
+            }},
+            upsert=True,
+        )
+    with _rag_state_lock:
+        _rag_enabled_memory = enabled
+    return {"enabled": enabled, "updated_at": now.isoformat(), "updated_by": updated_by}
+
+
+def record_metric(endpoint, retrieval_ms=None, generation_ms=None,
+                  total_ms=None, retrieved_count=0, success=True):
+    """Persist request timings for the admin latency dashboard."""
+    item = {
+        "endpoint": endpoint,
+        "retrieval_latency_ms": float(retrieval_ms) if retrieval_ms is not None else None,
+        "generation_latency_ms": float(generation_ms) if generation_ms is not None else None,
+        "total_latency_ms": float(total_ms) if total_ms is not None else None,
+        "retrieved_count": int(retrieved_count or 0),
+        "success": bool(success),
+        "timestamp": datetime.now(timezone.utc),
+    }
+    try:
+        db = get_mongo_database()
+        if db is not None:
+            db.rag_metrics.insert_one(item)
+        else:
+            _metrics_memory.append(item)
+            del _metrics_memory[:-500]
+    except PyMongoError:
+        # Do not fail a successful user request solely because metrics storage failed.
+        _metrics_memory.append(item)
+        del _metrics_memory[:-500]
+
+
+def require_admin_session():
+    if session.get("is_rag_admin"):
+        g.rag_admin = {
+            "username": session.get("admin_username", "admin"),
+            "role": "admin",
+        }
+        return None
+
+    authorization = request.headers.get("Authorization", "")
+    scheme, separator, token = authorization.partition(" ")
+    if not separator or scheme.lower() != "bearer" or not token.strip():
+        return jsonify({"success": False, "message": "Admin login required."}), 401
+
+    if not ACCESS_TOKEN_SECRET:
+        return jsonify({
+            "success": False,
+            "message": "ACCESS_TOKEN_SECRET must be configured on both the app and RAG services.",
+        }), 503
+
+    try:
+        claims = jwt.decode(
+            token.strip(),
+            ACCESS_TOKEN_SECRET,
+            algorithms=["HS256"],
+            options={"require": ["exp", "role"]},
+        )
+    except jwt.ExpiredSignatureError:
+        return jsonify({"success": False, "message": "Admin session expired. Please sign in again."}), 401
+    except jwt.InvalidTokenError:
+        return jsonify({"success": False, "message": "Invalid admin session."}), 401
+
+    role = claims.get("role")
+    if not isinstance(role, str) or role.strip().lower() != "admin":
+        return jsonify({"success": False, "message": "Admin access required."}), 403
+
+    g.rag_admin = claims
+    return None
+
+
+@app.before_request
+def block_rag_when_disabled():
+    # Admin authentication/control and health must remain reachable while RAG is OFF.
+    allowed_while_paused = {
+        "/health",
+        "/api/admin/login",
+        "/api/admin/logout",
+        "/api/rag/status",
+        "/api/rag/toggle",
+        "/api/metrics/latency",
+        "/api/metrics/summary",
+    }
+    if request.method == "OPTIONS" or request.path in allowed_while_paused:
+        return None
+
+    protected_paths = {
+        "/api/ingest",
+        "/api/documents",
+        "/api/retrieve",
+        "/api/chat",
+        "/api/chat/test",
+    }
+    if request.path in protected_paths:
+        try:
+            if not get_rag_enabled():
+                return jsonify({
+                    "success": False,
+                    "rag_enabled": False,
+                    "code": "RAG_DISABLED",
+                    "message": "Medical RAG is temporarily disabled. Please try again later.",
+                }), 503
+        except PyMongoError:
+            return jsonify({
+                "success": False,
+                "code": "RAG_CONTROL_UNAVAILABLE",
+                "message": "RAG control storage is temporarily unavailable. Please try again.",
+            }), 503
+    return None
+
+
+@app.route("/api/admin/login", methods=["POST"])
+def admin_login():
+    data = request.get_json(silent=True) or {}
+    username = str(data.get("username", ""))
+    password = str(data.get("password", ""))
+    if not RAG_ADMIN_USERNAME or not RAG_ADMIN_PASSWORD:
+        return jsonify({"success": False, "message": "Admin credentials are not configured on the server."}), 503
+
+    valid_user = hmac.compare_digest(username, RAG_ADMIN_USERNAME)
+    valid_password = hmac.compare_digest(password, RAG_ADMIN_PASSWORD)
+    if not (valid_user and valid_password):
+        return jsonify({"success": False, "message": "Invalid admin username or password."}), 401
+
+    session.clear()
+    session["is_rag_admin"] = True
+    session["admin_username"] = RAG_ADMIN_USERNAME
+    session.permanent = True
+    return jsonify({"success": True, "message": "Admin login successful."}), 200
+
+
+@app.route("/api/admin/logout", methods=["POST"])
+def admin_logout():
+    session.clear()
+    return jsonify({"success": True, "message": "Logged out."}), 200
+
+
+@app.route("/api/rag/status", methods=["GET"])
+def rag_status():
+    auth_error = require_admin_session()
+    if auth_error:
+        return auth_error
+    try:
+        enabled = get_rag_enabled()
+        return jsonify({
+            "success": True,
+            "enabled": enabled,
+            "status": "enabled" if enabled else "disabled",
+            "storage": "mongodb" if MONGODB_URI else "memory",
+        }), 200
+    except PyMongoError:
+        return jsonify({"success": False, "message": "Could not read RAG status from MongoDB."}), 503
+
+
+@app.route("/api/rag/toggle", methods=["PATCH"])
+def rag_toggle():
+    auth_error = require_admin_session()
+    if auth_error:
+        return auth_error
+    data = request.get_json(silent=True) or {}
+    enabled = data.get("enabled")
+    if not isinstance(enabled, bool):
+        return jsonify({"success": False, "message": "The 'enabled' field must be true or false."}), 400
+    try:
+        admin = getattr(g, "rag_admin", {})
+        updated_by = (
+            session.get("admin_username")
+            or admin.get("email")
+            or admin.get("id")
+            or "admin"
+        )
+        result = set_rag_enabled(enabled, updated_by)
+        return jsonify({
+            "success": True,
+            "enabled": result["enabled"],
+            "message": "Medical RAG has been enabled." if enabled else "Medical RAG has been disabled.",
+            "updated_at": result["updated_at"],
+        }), 200
+    except PyMongoError:
+        return jsonify({"success": False, "message": "Could not update RAG status in MongoDB."}), 503
+
+
+@app.route("/api/metrics/latency", methods=["GET"])
+def metrics_latency():
+    auth_error = require_admin_session()
+    if auth_error:
+        return auth_error
+    try:
+        limit = max(1, min(int(request.args.get("limit", 100)), 500))
+    except ValueError:
+        limit = 100
+    try:
+        db = get_mongo_database()
+        if db is not None:
+            docs = list(db.rag_metrics.find({}, {"_id": 0}).sort("timestamp", -1).limit(limit))
+        else:
+            docs = list(reversed(_metrics_memory[-limit:]))
+        points = []
+        for d in reversed(docs):
+            ts = d.get("timestamp")
+            points.append({
+                "timestamp": ts.isoformat() if hasattr(ts, "isoformat") else str(ts),
+                "endpoint": d.get("endpoint"),
+                "retrieval_latency_ms": d.get("retrieval_latency_ms"),
+                "generation_latency_ms": d.get("generation_latency_ms"),
+                "total_latency_ms": d.get("total_latency_ms"),
+                "retrieved_count": d.get("retrieved_count", 0),
+                "success": d.get("success", True),
+            })
+        return jsonify({"success": True, "points": points}), 200
+    except PyMongoError:
+        return jsonify({"success": False, "message": "Could not read metrics from MongoDB."}), 503
+
+
+@app.route("/api/metrics/summary", methods=["GET"])
+def metrics_summary():
+    auth_error = require_admin_session()
+    if auth_error:
+        return auth_error
+    try:
+        db = get_mongo_database()
+        if db is not None:
+            pipeline = [
+                {"$group": {
+                    "_id": None,
+                    "requests": {"$sum": 1},
+                    "successful": {"$sum": {"$cond": ["$success", 1, 0]}},
+                    "avg_retrieval_ms": {"$avg": "$retrieval_latency_ms"},
+                    "avg_generation_ms": {"$avg": "$generation_latency_ms"},
+                    "avg_total_ms": {"$avg": "$total_latency_ms"},
+                }}
+            ]
+            rows = list(db.rag_metrics.aggregate(pipeline))
+            result = rows[0] if rows else {}
+        else:
+            rows = _metrics_memory
+            result = {
+                "requests": len(rows),
+                "successful": sum(1 for x in rows if x.get("success")),
+                "avg_retrieval_ms": None,
+                "avg_generation_ms": None,
+                "avg_total_ms": None,
+            }
+            for field, key in [
+                ("retrieval_latency_ms", "avg_retrieval_ms"),
+                ("generation_latency_ms", "avg_generation_ms"),
+                ("total_latency_ms", "avg_total_ms"),
+            ]:
+                values = [x[field] for x in rows if x.get(field) is not None]
+                result[key] = round(sum(values) / len(values), 2) if values else None
+        result.pop("_id", None)
+        return jsonify({"success": True, "summary": result}), 200
+    except PyMongoError:
+        return jsonify({"success": False, "message": "Could not calculate metrics summary."}), 503
 
 
 # ==================================================
@@ -552,57 +876,10 @@ def generate_answer_with_metrics(question, context):
     return extract_message_text(response.content), metrics
 
 
-def get_basic_answer(question):
-    normalized_question = " ".join(
-        "".join(
-            character
-            if character.isalnum() or character.isspace()
-            else " "
-            for character in question.casefold()
-        ).split()
-    )
-
-    basic_answers = {
-        "hi": "Hi! How can I help you today?",
-        "hello": "Hello! How can I help you today?",
-        "hey": "Hi! How can I help you today?",
-        "hey there": "Hi! How can I help you today?",
-        "good morning": "Good morning! How can I help you today?",
-        "good afternoon": "Good afternoon! How can I help you today?",
-        "good evening": "Good evening! How can I help you today?",
-        "how are you": "I'm here and ready to help with questions about the medical documents.",
-        "who are you": "I'm VitalCare's medical information assistant.",
-        "what are you": "I'm VitalCare's medical information assistant.",
-        "what is your name": "I'm VitalCare's medical information assistant.",
-        "whats your name": "I'm VitalCare's medical information assistant.",
-        "help": (
-            "I can answer questions using the medical documents available to me. "
-            "For personal medical advice, please consult a qualified healthcare professional."
-        ),
-        "what can you do": (
-            "I can answer questions using the medical documents available to me. "
-            "For personal medical advice, please consult a qualified healthcare professional."
-        ),
-        "what can i ask": (
-            "Ask me about information covered by the medical documents available to me. "
-            "I can't diagnose or replace advice from a qualified healthcare professional."
-        ),
-        "thanks": "You're welcome! Let me know if you have another question.",
-        "thank you": "You're welcome! Let me know if you have another question.",
-        "thanks a lot": "You're welcome! Let me know if you have another question.",
-    }
-
-    return basic_answers.get(normalized_question)
-
-
 def generate_answer(question, context):
     """
     Backward-compatible helper returning only answer text.
     """
-
-    basic_answer = get_basic_answer(question)
-    if basic_answer is not None:
-        return basic_answer
 
     answer, _ = generate_answer_with_metrics(
         question,
@@ -628,29 +905,6 @@ def sse_event(event_name, data):
         f"event: {event_name}\n"
         f"data: {payload}\n\n"
     )
-
-
-def basic_answer_events(question, answer):
-    yield sse_event("meta", {
-        "question": question,
-        "retrieved_count": 0,
-        "retrieval_time_ms": 0,
-        "retrieval_metrics": {},
-    })
-    yield sse_event("sources", {"sources": []})
-    yield sse_event("token", {"content": answer})
-    yield sse_event("done", {
-        "success": True,
-        "answer": answer,
-        "sources": [],
-        "retrieved_count": 0,
-        "performance": {
-            "retrieval_time_ms": 0,
-            "retrieval": {},
-            "llm_generation_time_ms": 0,
-            "total_stream_time_ms": 0,
-        },
-    })
 
 
 # ==================================================
@@ -681,10 +935,16 @@ def health():
         (VECTOR_DB_PATH / "index.faiss").exists()
         and (VECTOR_DB_PATH / "index.pkl").exists()
     )
+    try:
+        current_rag_enabled = get_rag_enabled()
+    except PyMongoError:
+        current_rag_enabled = None
+
     result = {
         "success": True,
         "application": "Medical RAG API",
         "timestamp": datetime.now(timezone.utc).isoformat(),
+        "rag_enabled": current_rag_enabled,
         "status": "healthy" if gemini_configured and faiss_available else "degraded",
         "services": {
             "flask": "online",
@@ -814,9 +1074,7 @@ def ingest():
 
         }), 200
 
-    except FileNotFoundError:
-        pass
-
+    except FileNotFoundError as error:
         return jsonify({
             "success": False,
             "error": str(error)
@@ -945,6 +1203,14 @@ def retrieve():
 
 
 
+        record_metric(
+            endpoint="/api/retrieve",
+            retrieval_ms=result["retrieval_time_ms"],
+            total_ms=result["retrieval_time_ms"],
+            retrieved_count=result["retrieved_count"],
+            success=True,
+        )
+
         return jsonify({
 
             "success": True,
@@ -965,9 +1231,7 @@ def retrieve():
 
         }), 200
 
-    except FileNotFoundError:
-        pass
-
+    except FileNotFoundError as error:
         return jsonify({
             "success": False,
             "error": str(error)
@@ -1012,22 +1276,6 @@ def chat_test():
             "success": False,
             "error": error
         }), 400
-
-    basic_answer = get_basic_answer(question)
-    if basic_answer is not None:
-        return jsonify({
-            "success": True,
-            "question": question,
-            "answer": basic_answer,
-            "sources": [],
-            "retrieved_contexts": [],
-            "retrieved_count": 0,
-            "performance": {
-                "retrieval_time_ms": 0,
-                "llm_generation_time_ms": 0,
-                "total_rag_time_ms": 0,
-            },
-        }), 200
 
     try:
 
@@ -1095,6 +1343,15 @@ def chat_test():
         # 5. API RESPONSE
         # ------------------------------------------
 
+        record_metric(
+            endpoint="/api/chat/test",
+            retrieval_ms=retrieval_time,
+            generation_ms=generation_time,
+            total_ms=total_latency,
+            retrieved_count=retrieval_result["retrieved_count"],
+            success=True,
+        )
+
         return jsonify({
 
             "success": True,
@@ -1136,9 +1393,7 @@ def chat_test():
 
         }), 200
 
-    except FileNotFoundError:
-        pass
-
+    except FileNotFoundError as error:
         return jsonify({
             "success": False,
             "error": str(error)
@@ -1183,20 +1438,6 @@ def chat():
             "error": error
         }), 400
 
-    basic_answer = get_basic_answer(question)
-    if basic_answer is not None:
-        return Response(
-            stream_with_context(
-                basic_answer_events(question, basic_answer)
-            ),
-            mimetype="text/event-stream",
-            headers={
-                "Cache-Control": "no-cache",
-                "Connection": "keep-alive",
-                "X-Accel-Buffering": "no",
-            },
-        )
-
     try:
 
         top_k = validate_top_k(
@@ -1240,6 +1481,14 @@ def chat():
         gemini_metrics = empty_gemini_metrics()
 
         try:
+            if not get_rag_enabled():
+                yield sse_event("error", {
+                    "success": False,
+                    "rag_enabled": False,
+                    "code": "RAG_DISABLED",
+                    "error": "Medical RAG is temporarily disabled. Please try again later."
+                })
+                return
 
             # --------------------------------------
             # 1. DOCUMENT RETRIEVAL
@@ -1375,6 +1624,15 @@ def chat():
             # 8. SEND COMPLETION EVENT
             # --------------------------------------
 
+            record_metric(
+                endpoint="/api/chat",
+                retrieval_ms=retrieval_time,
+                generation_ms=generation_time,
+                total_ms=total_latency,
+                retrieved_count=retrieval_result["retrieved_count"],
+                success=True,
+            )
+
             yield sse_event("done", {
 
                 "success": True,
@@ -1398,8 +1656,13 @@ def chat():
             raise
 
         except Exception as error:
-
-
+            record_metric(
+                endpoint="/api/chat",
+                retrieval_ms=retrieval_time if retrieval_time else None,
+                generation_ms=generation_time if generation_time else None,
+                total_ms=(time.perf_counter() - stream_start) * 1000,
+                success=False,
+            )
 
             yield sse_event("error", {
 
@@ -1497,6 +1760,16 @@ def warmup_models():
 
 
 if __name__ == "__main__":
+
+
+
+    threading.Thread(
+        target=warmup_models,
+        name="model-warmup",
+        daemon=True
+    ).start()
+
+
 
     app.run(
 

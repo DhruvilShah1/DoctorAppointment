@@ -27,6 +27,7 @@ import Chatbot from "./LoginRegister/User/Chatbot";
 import BASE_URL from "./LoginRegister/config/api.js";
 import UserSetting from "./LoginRegister/User/UserSetting";
 import QueueJobsPage from './LoginRegister/Doctor/QueueJobsPage.jsx'
+import RagAdminPage from './RagAdminPage.jsx'
 
 const App = () => {
   
@@ -227,6 +228,17 @@ useEffect(() => {
 
 
          
+                    <Route element={<ProtectedRoute />}>
+                    <Route element={<RoleMiddleware allowedRoles={['admin']} />}>
+
+<Route
+  path="/admin/rag"
+  element={<RagAdminPage />}
+/>
+
+                    </Route>
+                    </Route>
+
 
 
 
