@@ -4,9 +4,6 @@ Flask
 Flask-Cors
 python-dotenv
 
-# HTTP Requests and Streaming
-requests
-
 # PDF Processing
 PyMuPDF
 
@@ -19,6 +16,7 @@ langchain
 langchain-core
 langchain-community
 langchain-text-splitters
+langchain-google-genai
 
 # Local Embeddings
 sentence-transformers

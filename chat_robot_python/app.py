@@ -2,26 +2,29 @@
 import os
 import json
 import time
-import logging
 import threading
 
 from pathlib import Path
 from datetime import datetime, timezone
 
-import requests
+
+
+if __name__ == "__main__":
+    print("Loading Medical RAG application...", flush=True)
+
 
 from flask import (
     Flask,
     request,
     jsonify,
     Response,
-    stream_with_context,
-    g
+    stream_with_context
 )
 
 from flask_cors import CORS
 from dotenv import load_dotenv
 from werkzeug.utils import secure_filename
+from langchain_google_genai import ChatGoogleGenerativeAI
 
 
 # ==================================================
@@ -66,15 +69,8 @@ os.environ["PDF_DIRECTORY"] = str(PDF_DIRECTORY)
 os.environ["VECTOR_DB_PATH"] = str(VECTOR_DB_PATH)
 
 
-OLLAMA_BASE_URL = os.getenv(
-    "OLLAMA_BASE_URL",
-    "http://localhost:11434"
-).rstrip("/")
-
-LLM_MODEL = os.getenv(
-    "LLM_MODEL",
-    "qwen2.5:3b"
-)
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 
 EMBEDDING_MODEL = os.getenv(
     "EMBEDDING_MODEL",
@@ -87,13 +83,8 @@ MAX_TOP_K = int(os.getenv("MAX_TOP_K", "10"))
 CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "1000"))
 CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", "200"))
 
-OLLAMA_TIMEOUT = int(os.getenv("OLLAMA_TIMEOUT", "600"))
-OLLAMA_KEEP_ALIVE = int(
-    os.getenv("OLLAMA_KEEP_ALIVE_SECONDS", "600")
-)
-
-LLM_NUM_CTX = int(os.getenv("LLM_NUM_CTX", "4096"))
-LLM_NUM_PREDICT = int(os.getenv("LLM_NUM_PREDICT", "512"))
+GEMINI_TIMEOUT = int(os.getenv("GEMINI_TIMEOUT", "120"))
+LLM_MAX_OUTPUT_TOKENS = int(os.getenv("LLM_MAX_OUTPUT_TOKENS", "1024"))
 LLM_TEMPERATURE = float(os.getenv("LLM_TEMPERATURE", "0.1"))
 
 MAX_CONTENT_LENGTH = (
@@ -141,18 +132,6 @@ CORS(
 
 
 # ==================================================
-# 4. LOGGING CONFIGURATION
-# ==================================================
-
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s | %(levelname)s | %(message)s"
-)
-
-logger = logging.getLogger(__name__)
-
-
-# ==================================================
 # 5. DIRECTORY CONFIGURATION
 # ==================================================
 
@@ -176,76 +155,6 @@ vector_store = None
 vector_store_lock = threading.RLock()
 
 ingestion_lock = threading.Lock()
-
-
-# ==================================================
-# 7. API RESPONSE TIME MONITORING
-# ==================================================
-
-@app.before_request
-def start_request_timer():
-    """Record the start time of each HTTP request."""
-
-    if request.method == "OPTIONS":
-        return
-
-    g.request_start_time = time.perf_counter()
-
-
-@app.after_request
-def log_request_time(response):
-    """
-    Log normal endpoint processing time.
-
-    Streaming endpoints only measure response setup here.
-    Full streaming time is measured inside the generator.
-    """
-
-    start_time = getattr(
-        g,
-        "request_start_time",
-        None
-    )
-
-    if start_time is not None:
-
-        elapsed_ms = (
-            time.perf_counter() - start_time
-        ) * 1000
-
-        is_streaming = getattr(
-            g,
-            "is_streaming_response",
-            False
-        )
-
-        if is_streaming:
-
-            logger.info(
-                "API: %s | Method: %s | Status: %s | "
-                "Response Setup Time: %.2f ms",
-                request.path,
-                request.method,
-                response.status_code,
-                elapsed_ms
-            )
-
-        else:
-
-            logger.info(
-                "API: %s | Method: %s | Status: %s | "
-                "Response Time: %.2f ms",
-                request.path,
-                request.method,
-                response.status_code,
-                elapsed_ms
-            )
-
-        response.headers["X-Response-Time"] = (
-            f"{elapsed_ms:.2f} ms"
-        )
-
-    return response
 
 
 # ==================================================
@@ -295,22 +204,29 @@ not making the answer sound complete.
 # 9. HELPER FUNCTIONS
 # ==================================================
 
-def get_ollama_models():
-    """Return locally installed Ollama models."""
-
-    response = requests.get(
-        f"{OLLAMA_BASE_URL}/api/tags",
-        timeout=10
+def create_gemini_model():
+    if not GEMINI_API_KEY:
+        raise RuntimeError("GEMINI_API_KEY is missing from the .env file.")
+    return ChatGoogleGenerativeAI(
+        model=GEMINI_MODEL,
+        api_key=GEMINI_API_KEY,
+        temperature=LLM_TEMPERATURE,
+        max_output_tokens=LLM_MAX_OUTPUT_TOKENS,
+        timeout=GEMINI_TIMEOUT,
+        max_retries=2,
     )
 
-    response.raise_for_status()
 
-    data = response.json()
+gemini_model = None
+gemini_model_lock = threading.Lock()
 
-    return [
-        model.get("name")
-        for model in data.get("models", [])
-    ]
+
+def get_gemini_model():
+    global gemini_model
+    with gemini_model_lock:
+        if gemini_model is None:
+            gemini_model = create_gemini_model()
+    return gemini_model
 
 
 def model_is_available(model_name, installed_models):
@@ -569,150 +485,55 @@ def get_retrieved_context(
 
 
 # ==================================================
-# 11. OLLAMA MESSAGE CREATION
+# 11. GEMINI MESSAGE CREATION
 # ==================================================
 
 def create_messages(question, context):
-    """Build Ollama chat messages."""
-
     user_prompt = (
-        f"Question:\n{question.strip()}\n\n"
-        f"Medical excerpts:\n{context.strip()}"
+        f"Question:\\n{question.strip()}\\n\\n"
+        f"Medical excerpts:\\n{context.strip()}"
     )
-
     return [
-        {
-            "role": "system",
-            "content": MEDICAL_SYSTEM_PROMPT
-        },
-        {
-            "role": "user",
-            "content": user_prompt
-        }
+        ("system", MEDICAL_SYSTEM_PROMPT),
+        ("human", user_prompt),
     ]
 
 
-def ollama_generation_options():
-    """Return bounded, configurable inference settings for Qwen."""
-
-    return {
-        "temperature": LLM_TEMPERATURE,
-        "num_ctx": LLM_NUM_CTX,
-        "num_predict": LLM_NUM_PREDICT
-    }
+def extract_message_text(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            item.get("text", "") if isinstance(item, dict)
+            else item if isinstance(item, str) else ""
+            for item in content
+        )
+    return str(content or "")
 
 
 # ==================================================
-# 12. OLLAMA NON-STREAMING GENERATION
+# 12. GEMINI NON-STREAMING GENERATION
 # ==================================================
 
 def generate_answer_with_metrics(question, context):
-    """
-    Generate an answer and collect Ollama's native metrics.
-    """
-
     generation_start = time.perf_counter()
-
-    response = requests.post(
-
-        f"{OLLAMA_BASE_URL}/api/chat",
-
-        json={
-
-            "model": LLM_MODEL,
-
-            "messages": create_messages(
-                question,
-                context
-            ),
-
-            "stream": False,
-
-            "keep_alive": OLLAMA_KEEP_ALIVE,
-
-            "options": ollama_generation_options()
-
-        },
-
-        timeout=OLLAMA_TIMEOUT
-
-    )
-
-    response.raise_for_status()
-
-    result = response.json()
-
-    generation_time = (
-        time.perf_counter() - generation_start
-    ) * 1000
-
-    total_duration = result.get("total_duration")
-    load_duration = result.get("load_duration")
-
-    prompt_eval_duration = result.get(
-        "prompt_eval_duration"
-    )
-
-    eval_duration = result.get("eval_duration")
-
-    prompt_eval_count = result.get(
-        "prompt_eval_count"
-    )
-
-    eval_count = result.get("eval_count")
-
-    tokens_per_second = None
-
-    if (
-        eval_duration is not None
-        and eval_duration > 0
-        and eval_count is not None
-    ):
-
-        tokens_per_second = round(
-            eval_count / (eval_duration / 1_000_000_000),
-            2
-        )
-
+    response = get_gemini_model().invoke(create_messages(question, context))
+    generation_time = (time.perf_counter() - generation_start) * 1000
+    usage = getattr(response, "usage_metadata", None) or {}
+    output_tokens = usage.get("output_tokens")
     metrics = {
-
-        "wall_clock_generation_time_ms": round(
-            generation_time, 2
+        "wall_clock_generation_time_ms": round(generation_time, 2),
+        "input_tokens": usage.get("input_tokens"),
+        "output_tokens": output_tokens,
+        "total_tokens": usage.get("total_tokens"),
+        "tokens_per_second_estimate": (
+            round(output_tokens / (generation_time / 1000), 2)
+            if output_tokens is not None and generation_time > 0 else None
         ),
-
-        "total_duration_ms": (
-            round(total_duration / 1_000_000, 2)
-            if total_duration is not None else None
-        ),
-
-        "load_duration_ms": (
-            round(load_duration / 1_000_000, 2)
-            if load_duration is not None else None
-        ),
-
-        "prompt_eval_count": prompt_eval_count,
-
-        "prompt_eval_duration_ms": (
-            round(prompt_eval_duration / 1_000_000, 2)
-            if prompt_eval_duration is not None else None
-        ),
-
-        "eval_count": eval_count,
-
-        "eval_duration_ms": (
-            round(eval_duration / 1_000_000, 2)
-            if eval_duration is not None else None
-        ),
-
-        "tokens_per_second": tokens_per_second
-
+        "provider": "Google Gemini",
+        "model": GEMINI_MODEL,
     }
-
-    answer = result.get(
-        "message", {}
-    ).get("content", "")
-
-    return answer, metrics
+    return extract_message_text(response.content), metrics
 
 
 def generate_answer(question, context):
@@ -747,175 +568,55 @@ def sse_event(event_name, data):
 
 
 # ==================================================
-# 14. OLLAMA METRICS HELPER
+# 14. GEMINI METRICS HELPER
 # ==================================================
 
-def empty_ollama_metrics():
-    """Return an empty Ollama metrics structure."""
-
+def empty_gemini_metrics():
     return {
-
-        "total_duration_ms": None,
-
-        "load_duration_ms": None,
-
-        "prompt_eval_count": None,
-
-        "prompt_eval_duration_ms": None,
-
-        "eval_count": None,
-
-        "eval_duration_ms": None,
-
-        "tokens_per_second": None
-
+        "input_tokens": None,
+        "output_tokens": None,
+        "total_tokens": None,
+        "provider": "Google Gemini",
+        "model": GEMINI_MODEL,
     }
 
 
-def update_ollama_metrics(chunk, metrics):
-    """
-    Read native performance values from Ollama's final chunk.
+def update_gemini_metrics(message_chunk, metrics):
+    usage = getattr(message_chunk, "usage_metadata", None) or {}
+    for key in ("input_tokens", "output_tokens", "total_tokens"):
+        if usage.get(key) is not None:
+            metrics[key] = usage[key]
 
-    Ollama duration fields are reported in nanoseconds.
-    """
-
-    total_duration = chunk.get("total_duration")
-
-    load_duration = chunk.get("load_duration")
-
-    prompt_eval_duration = chunk.get(
-        "prompt_eval_duration"
-    )
-
-    eval_duration = chunk.get("eval_duration")
-
-    prompt_eval_count = chunk.get(
-        "prompt_eval_count"
-    )
-
-    eval_count = chunk.get("eval_count")
-
-    metrics["total_duration_ms"] = (
-        round(total_duration / 1_000_000, 2)
-        if total_duration is not None else None
-    )
-
-    metrics["load_duration_ms"] = (
-        round(load_duration / 1_000_000, 2)
-        if load_duration is not None else None
-    )
-
-    metrics["prompt_eval_count"] = prompt_eval_count
-
-    metrics["prompt_eval_duration_ms"] = (
-        round(prompt_eval_duration / 1_000_000, 2)
-        if prompt_eval_duration is not None else None
-    )
-
-    metrics["eval_count"] = eval_count
-
-    metrics["eval_duration_ms"] = (
-        round(eval_duration / 1_000_000, 2)
-        if eval_duration is not None else None
-    )
-
-    if (
-        eval_duration is not None
-        and eval_duration > 0
-        and eval_count is not None
-    ):
-
-        metrics["tokens_per_second"] = round(
-            eval_count / (eval_duration / 1_000_000_000),
-            2
-        )
-
-
-# ==================================================
-# 15. HEALTH API
-# ==================================================
 
 @app.route("/health", methods=["GET"])
 def health():
-
-    ollama_status = "offline"
-
-    installed_models = []
-
-    ollama_error = None
-
-    try:
-
-        installed_models = get_ollama_models()
-
-        ollama_status = "online"
-
-    except requests.RequestException as error:
-
-        ollama_error = str(error)
-
-    llm_available = model_is_available(
-        LLM_MODEL,
-        installed_models
-    )
-
+    gemini_configured = bool(GEMINI_API_KEY)
     faiss_available = (
         (VECTOR_DB_PATH / "index.faiss").exists()
         and (VECTOR_DB_PATH / "index.pkl").exists()
     )
-
-    embedding_available = True
-
     result = {
-
         "success": True,
-
         "application": "Medical RAG API",
-
-        "timestamp": datetime.now(
-            timezone.utc
-        ).isoformat(),
-
-        "status": "healthy" if (
-            ollama_status == "online"
-            and llm_available
-            and embedding_available
-            and faiss_available
-        ) else "degraded",
-
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "status": "healthy" if gemini_configured and faiss_available else "degraded",
         "services": {
-
             "flask": "online",
-
-            "ollama": ollama_status,
-
-            "llm_model": {
-                "name": LLM_MODEL,
-                "available": llm_available
+            "gemini": {
+                "provider": "Google Gemini",
+                "model": GEMINI_MODEL,
+                "configured": gemini_configured,
             },
-
             "embedding_model": {
                 "name": EMBEDDING_MODEL,
-                "available": embedding_available
+                "available": True,
             },
-
-            "faiss": {
-                "available": faiss_available
-            }
-
+            "faiss": {"available": faiss_available},
         },
-
-        "installed_models": installed_models
-
     }
-
-    if ollama_error:
-        result["ollama_error"] = ollama_error
-
     return jsonify(result), 200
 
 
-# ==================================================
 # 16. PDF INGESTION API
 # ==================================================
 
@@ -1027,7 +728,8 @@ def ingest():
 
         }), 200
 
-    except FileNotFoundError as error:
+    except FileNotFoundError:
+        pass
 
         return jsonify({
             "success": False,
@@ -1036,7 +738,7 @@ def ingest():
 
     except Exception as error:
 
-        logger.exception("PDF ingestion failed.")
+
 
         return jsonify({
 
@@ -1105,7 +807,7 @@ def get_documents():
 
     except Exception as error:
 
-        logger.exception("Document listing failed.")
+
 
         return jsonify({
 
@@ -1155,23 +857,7 @@ def retrieve():
             use_reranking=use_reranking
         )
 
-        logger.info(
-            "RETRIEVAL PERFORMANCE | Total: %.2f ms | "
-            "Search: %.2f ms | Context: %.2f ms | "
-            "Documents: %s",
 
-            result["retrieval_time_ms"],
-
-            result["retrieval_metrics"].get(
-                "search_time_ms", 0
-            ),
-
-            result["retrieval_metrics"].get(
-                "context_format_time_ms", 0
-            ),
-
-            result["retrieved_count"]
-        )
 
         return jsonify({
 
@@ -1193,7 +879,8 @@ def retrieve():
 
         }), 200
 
-    except FileNotFoundError as error:
+    except FileNotFoundError:
+        pass
 
         return jsonify({
             "success": False,
@@ -1209,7 +896,7 @@ def retrieve():
 
     except Exception as error:
 
-        logger.exception("Retrieval failed.")
+
 
         return jsonify({
 
@@ -1276,15 +963,15 @@ def chat_test():
         ]
 
         # ------------------------------------------
-        # 2. OLLAMA GENERATION
+        # 2. GEMINI GENERATION
         # ------------------------------------------
 
-        answer, ollama_metrics = generate_answer_with_metrics(
+        answer, gemini_metrics = generate_answer_with_metrics(
             question=question,
             context=retrieval_result["context"]
         )
 
-        generation_time = ollama_metrics[
+        generation_time = gemini_metrics[
             "wall_clock_generation_time_ms"
         ]
 
@@ -1297,22 +984,10 @@ def chat_test():
         ) * 1000
 
         # ------------------------------------------
-        # 4. PERFORMANCE LOG
+        # 4. API RESPONSE
         # ------------------------------------------
 
-        logger.info(
-            "RAG PERFORMANCE | Retrieval: %.2f ms | "
-            "Generation: %.2f ms | Tokens/sec: %s | "
-            "Total: %.2f ms",
 
-            retrieval_time,
-
-            generation_time,
-
-            ollama_metrics.get("tokens_per_second"),
-
-            total_latency
-        )
 
         # ------------------------------------------
         # 5. API RESPONSE
@@ -1349,7 +1024,7 @@ def chat_test():
                     generation_time, 2
                 ),
 
-                "ollama": ollama_metrics,
+                "gemini": gemini_metrics,
 
                 "total_rag_time_ms": round(
                     total_latency, 2
@@ -1359,7 +1034,8 @@ def chat_test():
 
         }), 200
 
-    except FileNotFoundError as error:
+    except FileNotFoundError:
+        pass
 
         return jsonify({
             "success": False,
@@ -1373,34 +1049,19 @@ def chat_test():
             "error": str(error)
         }), 400
 
-    except requests.RequestException as error:
+    except Exception as error:
 
-        logger.exception("Ollama request failed.")
+
 
         return jsonify({
 
             "success": False,
 
-            "error": "Unable to generate answer using Ollama.",
+            "error": "Unable to generate answer using Gemini.",
 
             "details": str(error)
 
         }), 503
-
-    except Exception as error:
-
-        logger.exception("Chat generation failed.")
-
-        return jsonify({
-
-            "success": False,
-
-            "error": "Chat generation failed.",
-
-            "details": str(error)
-
-        }), 500
-
 
 # ==================================================
 # 20. SSE STREAMING CHAT API
@@ -1446,7 +1107,7 @@ def chat():
 
         stream_start = time.perf_counter()
 
-        ollama_response = None
+        
 
         retrieval_time = 0
 
@@ -1454,13 +1115,13 @@ def chat():
 
         time_to_first_token = None
 
-        ollama_time_to_first_token = None
+        gemini_time_to_first_token = None
 
         generated_answer = ""
 
         retrieval_metrics = {}
 
-        ollama_metrics = empty_ollama_metrics()
+        gemini_metrics = empty_gemini_metrics()
 
         try:
 
@@ -1508,122 +1169,39 @@ def chat():
             })
 
             # --------------------------------------
-            # 3. START OLLAMA STREAMING
+            # 3. START GEMINI STREAMING
             # --------------------------------------
 
             generation_start = time.perf_counter()
 
-            ollama_response = requests.post(
-
-                f"{OLLAMA_BASE_URL}/api/chat",
-
-                json={
-
-                    "model": LLM_MODEL,
-
-                    "messages": create_messages(
-                        question,
-                        retrieval_result["context"]
-                    ),
-
-                    "stream": True,
-
-                    "keep_alive": OLLAMA_KEEP_ALIVE,
-
-                    "options": ollama_generation_options()
-
-                },
-
-                stream=True,
-
-                timeout=(10, OLLAMA_TIMEOUT)
-
-            )
-
-            ollama_response.raise_for_status()
-
             # --------------------------------------
-            # 4. READ OLLAMA NDJSON STREAM
+            # 4. READ LANGCHAIN GEMINI STREAM
             # --------------------------------------
 
-            for line in ollama_response.iter_lines():
-
-                if not line:
-                    continue
-
-                if isinstance(line, bytes):
-                    line = line.decode("utf-8")
-
-                try:
-
-                    chunk = json.loads(line)
-
-                except json.JSONDecodeError:
-
-                    logger.warning(
-                        "Invalid Ollama streaming chunk."
-                    )
-
-                    continue
-
-                if chunk.get("error"):
-
-                    raise RuntimeError(
-                        chunk["error"]
-                    )
-
-                token = chunk.get(
-                    "message", {}
-                ).get("content", "")
+            for chunk in get_gemini_model().stream(
+                create_messages(question, retrieval_result["context"])
+            ):
+                token = extract_message_text(chunk.content)
+                update_gemini_metrics(chunk, gemini_metrics)
 
                 if token:
-
                     current_time = time.perf_counter()
 
-                    # Full RAG request TTFT.
                     if time_to_first_token is None:
-
                         time_to_first_token = (
                             current_time - stream_start
                         ) * 1000
 
-                        logger.info(
-                            "TOTAL RAG TIME TO FIRST TOKEN: %.2f ms",
-                            time_to_first_token
-                        )
 
-                    # Ollama generation-only TTFT.
-                    if ollama_time_to_first_token is None:
-
-                        ollama_time_to_first_token = (
+                    if gemini_time_to_first_token is None:
+                        gemini_time_to_first_token = (
                             current_time - generation_start
                         ) * 1000
 
-                        logger.info(
-                            "OLLAMA TIME TO FIRST TOKEN: %.2f ms",
-                            ollama_time_to_first_token
-                        )
 
                     generated_answer += token
+                    yield sse_event("token", {"content": token})
 
-                    yield sse_event("token", {
-                        "content": token
-                    })
-
-                # ----------------------------------
-                # FINAL OLLAMA PERFORMANCE CHUNK
-                # ----------------------------------
-
-                if chunk.get("done", False):
-
-                    update_ollama_metrics(
-                        chunk,
-                        ollama_metrics
-                    )
-
-                    break
-
-            # --------------------------------------
             # 5. GENERATION COMPLETED
             # --------------------------------------
 
@@ -1657,9 +1235,9 @@ def chat():
                     else None
                 ),
 
-                "ollama_time_to_first_token_ms": (
-                    round(ollama_time_to_first_token, 2)
-                    if ollama_time_to_first_token is not None
+                "gemini_time_to_first_token_ms": (
+                    round(gemini_time_to_first_token, 2)
+                    if gemini_time_to_first_token is not None
                     else None
                 ),
 
@@ -1667,53 +1245,15 @@ def chat():
                     total_latency, 2
                 ),
 
-                "ollama": ollama_metrics
+                "gemini": gemini_metrics
 
             }
 
             # --------------------------------------
-            # 7. PERFORMANCE LOGGING
+            # 7. SEND COMPLETION EVENT
             # --------------------------------------
 
-            logger.info(
-                "STREAM PERFORMANCE | "
-                "Retrieval: %.2f ms | "
-                "Search: %.2f ms | "
-                "Context: %.2f ms | "
-                "LLM: %.2f ms | "
-                "TTFT: %s ms | "
-                "Ollama TTFT: %s ms | "
-                "Tokens/sec: %s | "
-                "Total: %.2f ms",
 
-                retrieval_time,
-
-                retrieval_metrics.get(
-                    "search_time_ms", 0
-                ),
-
-                retrieval_metrics.get(
-                    "context_format_time_ms", 0
-                ),
-
-                generation_time,
-
-                (
-                    round(time_to_first_token, 2)
-                    if time_to_first_token is not None
-                    else "N/A"
-                ),
-
-                (
-                    round(ollama_time_to_first_token, 2)
-                    if ollama_time_to_first_token is not None
-                    else "N/A"
-                ),
-
-                ollama_metrics.get("tokens_per_second"),
-
-                total_latency
-            )
 
             # --------------------------------------
             # 8. SEND COMPLETION EVENT
@@ -1737,17 +1277,13 @@ def chat():
 
         except GeneratorExit:
 
-            logger.info(
-                "SSE client disconnected."
-            )
+
 
             raise
 
         except Exception as error:
 
-            logger.exception(
-                "SSE streaming failed."
-            )
+
 
             yield sse_event("error", {
 
@@ -1757,14 +1293,8 @@ def chat():
 
             })
 
-        finally:
-
-            if ollama_response is not None:
-                ollama_response.close()
 
     # Mark this request as streaming.
-    g.is_streaming_response = True
-
     return Response(
 
         generate(),
@@ -1815,9 +1345,7 @@ def file_too_large(error):
 @app.errorhandler(500)
 def internal_server_error(error):
 
-    logger.exception(
-        "Internal server error."
-    )
+
 
     return jsonify({
 
@@ -1833,75 +1361,36 @@ def internal_server_error(error):
 # ==================================================
 
 def warmup_models():
-    """Load the vector store and Ollama models before accepting requests."""
+    """Warm up local embeddings and verify Gemini connectivity."""
 
     try:
-        warmup_start = time.perf_counter()
         store = get_vector_store()
         store.embedding_function.embed_query("medical information")
 
-        logger.info(
-            "RAG startup warmup completed in %.2f ms",
-            (time.perf_counter() - warmup_start) * 1000
-        )
-
-    except FileNotFoundError as error:
-        logger.warning("RAG startup warmup skipped: %s", error)
+    except FileNotFoundError:
+        pass
 
     except Exception:
-        logger.exception("RAG startup warmup failed.")
+        pass
 
     try:
-        warmup_start = time.perf_counter()
-        response = requests.post(
-            f"{OLLAMA_BASE_URL}/api/chat",
-            json={
-                "model": LLM_MODEL,
-                "messages": [
-                    {
-                        "role": "user",
-                        "content": "Reply with OK."
-                    }
-                ],
-                "stream": False,
-                "keep_alive": OLLAMA_KEEP_ALIVE,
-                "options": {
-                    "temperature": 0,
-                    "num_ctx": LLM_NUM_CTX,
-                    "num_predict": 1
-                }
-            },
-            timeout=(5, 30)
-        )
-        response.raise_for_status()
+        get_gemini_model().invoke("Reply with OK.")
 
-        logger.info(
-            "LLM startup warmup completed in %.2f ms",
-            (time.perf_counter() - warmup_start) * 1000
-        )
-
-    except requests.RequestException as error:
-        logger.warning(
-            "LLM startup warmup failed; the first chat may be slower: %s",
-            error
-        )
+    except Exception:
+        pass
 
 
 if __name__ == "__main__":
 
-    logger.info(
-        "Starting Medical RAG application | Flask API: %s | "
-        "Ollama: %s | LLM: %s | Embedding model: %s | "
-        "PDF directory: %s | FAISS directory: %s",
-        "http://localhost:5000",
-        OLLAMA_BASE_URL,
-        LLM_MODEL,
-        EMBEDDING_MODEL,
-        PDF_DIRECTORY,
-        VECTOR_DB_PATH
-    )
 
-    warmup_models()
+
+    threading.Thread(
+        target=warmup_models,
+        name="model-warmup",
+        daemon=True
+    ).start()
+
+
 
     app.run(
 
