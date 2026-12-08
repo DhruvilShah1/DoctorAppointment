@@ -9,7 +9,7 @@ load_dotenv()
 
 MODEL_NAME = os.getenv(
     "EMBEDDING_MODEL",
-    "models/gemini-embedding-001"
+    "gemini-embedding-001"
 )
 
 
