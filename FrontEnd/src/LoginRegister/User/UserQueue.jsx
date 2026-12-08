@@ -11,7 +11,6 @@ import {
   UserRound,
   Sparkles,
 } from "lucide-react";
-import { socket } from "../../socket/FrontendSocketConnection";
 
 const UserQueue = ({
   queueList,

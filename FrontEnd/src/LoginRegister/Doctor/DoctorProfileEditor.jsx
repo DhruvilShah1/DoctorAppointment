@@ -95,7 +95,7 @@ const DoctorProfileEditor = () => {
     if (createRes.status === 404) {
 
         "No profile found, using defaults"
-      );
+  
       return;
     }
 
