@@ -117,23 +117,30 @@ app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = MAX_CONTENT_LENGTH
 
 # Comma-separated list of trusted frontend origins.
-# Set CORS_ORIGINS in the backend hosting environment for production.
-allowed_origins = [
-    origin.strip()
-    for origin in os.getenv(
-        "CORS_ORIGINS",
-        "https://doctor-appointment-kohl-phi.vercel.app,http://localhost:5173"
-    ).split(",")
+configured_origins = [
+    origin.strip().rstrip("/")
+    for origin in os.getenv("CORS_ORIGINS", "").split(",")
     if origin.strip()
 ]
+allowed_origins = list(dict.fromkeys([
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "https://doctor-appointment-kohl-phi.vercel.app",
+    *configured_origins,
+]))
 
 CORS(
     app,
     resources={
-        r"/*": {
+        r"/api/.*": {
             "origins": allowed_origins,
             "methods": ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-            "allow_headers": ["Content-Type", "Authorization"],
+            "allow_headers": [
+                "Content-Type",
+                "Authorization",
+                "Accept",
+                "Cache-Control"
+            ],
             "max_age": 600
         }
     }
@@ -545,10 +552,57 @@ def generate_answer_with_metrics(question, context):
     return extract_message_text(response.content), metrics
 
 
+def get_basic_answer(question):
+    normalized_question = " ".join(
+        "".join(
+            character
+            if character.isalnum() or character.isspace()
+            else " "
+            for character in question.casefold()
+        ).split()
+    )
+
+    basic_answers = {
+        "hi": "Hi! How can I help you today?",
+        "hello": "Hello! How can I help you today?",
+        "hey": "Hi! How can I help you today?",
+        "hey there": "Hi! How can I help you today?",
+        "good morning": "Good morning! How can I help you today?",
+        "good afternoon": "Good afternoon! How can I help you today?",
+        "good evening": "Good evening! How can I help you today?",
+        "how are you": "I'm here and ready to help with questions about the medical documents.",
+        "who are you": "I'm VitalCare's medical information assistant.",
+        "what are you": "I'm VitalCare's medical information assistant.",
+        "what is your name": "I'm VitalCare's medical information assistant.",
+        "whats your name": "I'm VitalCare's medical information assistant.",
+        "help": (
+            "I can answer questions using the medical documents available to me. "
+            "For personal medical advice, please consult a qualified healthcare professional."
+        ),
+        "what can you do": (
+            "I can answer questions using the medical documents available to me. "
+            "For personal medical advice, please consult a qualified healthcare professional."
+        ),
+        "what can i ask": (
+            "Ask me about information covered by the medical documents available to me. "
+            "I can't diagnose or replace advice from a qualified healthcare professional."
+        ),
+        "thanks": "You're welcome! Let me know if you have another question.",
+        "thank you": "You're welcome! Let me know if you have another question.",
+        "thanks a lot": "You're welcome! Let me know if you have another question.",
+    }
+
+    return basic_answers.get(normalized_question)
+
+
 def generate_answer(question, context):
     """
     Backward-compatible helper returning only answer text.
     """
+
+    basic_answer = get_basic_answer(question)
+    if basic_answer is not None:
+        return basic_answer
 
     answer, _ = generate_answer_with_metrics(
         question,
@@ -574,6 +628,29 @@ def sse_event(event_name, data):
         f"event: {event_name}\n"
         f"data: {payload}\n\n"
     )
+
+
+def basic_answer_events(question, answer):
+    yield sse_event("meta", {
+        "question": question,
+        "retrieved_count": 0,
+        "retrieval_time_ms": 0,
+        "retrieval_metrics": {},
+    })
+    yield sse_event("sources", {"sources": []})
+    yield sse_event("token", {"content": answer})
+    yield sse_event("done", {
+        "success": True,
+        "answer": answer,
+        "sources": [],
+        "retrieved_count": 0,
+        "performance": {
+            "retrieval_time_ms": 0,
+            "retrieval": {},
+            "llm_generation_time_ms": 0,
+            "total_stream_time_ms": 0,
+        },
+    })
 
 
 # ==================================================
@@ -936,6 +1013,22 @@ def chat_test():
             "error": error
         }), 400
 
+    basic_answer = get_basic_answer(question)
+    if basic_answer is not None:
+        return jsonify({
+            "success": True,
+            "question": question,
+            "answer": basic_answer,
+            "sources": [],
+            "retrieved_contexts": [],
+            "retrieved_count": 0,
+            "performance": {
+                "retrieval_time_ms": 0,
+                "llm_generation_time_ms": 0,
+                "total_rag_time_ms": 0,
+            },
+        }), 200
+
     try:
 
         top_k = validate_top_k(
@@ -1089,6 +1182,20 @@ def chat():
             "success": False,
             "error": error
         }), 400
+
+    basic_answer = get_basic_answer(question)
+    if basic_answer is not None:
+        return Response(
+            stream_with_context(
+                basic_answer_events(question, basic_answer)
+            ),
+            mimetype="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
 
     try:
 
