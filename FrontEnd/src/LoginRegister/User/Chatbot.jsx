@@ -30,7 +30,7 @@ import dripDrop from "../../assets/drip_drop.mp3";
 import { useAuth } from "../../AuthProvider";
 
 // Backend configuration
-const BASE_URL = " http://127.0.0.1:5000";
+const BASE_URL = import.meta.env.PYTHON_URL;
 const CHAT_ENDPOINT = `${BASE_URL}/api/chat`;
 
 const createId = () =>
