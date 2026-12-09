@@ -128,7 +128,7 @@ allowed_origins = [
     origin.strip()
     for origin in os.getenv(
         "CORS_ORIGINS",
-        "http://localhost:5173"
+        "http://localhost:5173,https://doctor-appointment-kohl-phi.vercel.app"
     ).split(",")
     if origin.strip()
 ]
