@@ -9,6 +9,10 @@ import PrescriptionController from "../Controller/PrescriptionController.js";
 import upload from "../Config/uploads.js";
 import QueueController from "../Controller/QueueController.js";
 
+import {
+  getRagStatus,
+  updateRagStatus,
+} from "../Controller/RagController.js";
 const router = express.Router();
 
 router.post('/register/user' ,RegisterAndLoginController.register)
@@ -81,6 +85,22 @@ router.post('/verify/prescription' , PrescriptionController.verifyPrescription);
 router.get('/get/prescription/doctor' , verifyToken , authorizeRoles('doctor') , PrescriptionController.getByDoctorId)
 
 
+
+// Get current RAG status
+router.get(
+  "/rag/status",
+  verifyToken,
+  authorizeRoles("admin"),
+  getRagStatus
+);
+
+// Enable or Disable RAG
+router.patch(
+  "/rag/toggle",
+  verifyToken,
+  authorizeRoles("admin"),
+  updateRagStatus
+);
 
 
 

@@ -3,13 +3,22 @@ import os
 import json
 import threading
 import time
+
 from pathlib import Path
 from datetime import datetime, timezone
 
-from flask import Flask, request, jsonify, Response, stream_with_context
+from flask import (
+    Flask,
+    request,
+    jsonify,
+    Response,
+    stream_with_context
+)
+
 from flask_cors import CORS
 from dotenv import load_dotenv
 from werkzeug.utils import secure_filename
+
 from langchain_google_genai import ChatGoogleGenerativeAI
 
 
@@ -19,10 +28,12 @@ from langchain_google_genai import ChatGoogleGenerativeAI
 
 BASE_DIR = Path(__file__).resolve().parent
 
+# Load .env BEFORE importing Rag_controller
 load_dotenv(BASE_DIR / ".env")
 
 
 def resolve_project_path(value):
+
     path = Path(value).expanduser()
 
     if not path.is_absolute():
@@ -45,14 +56,33 @@ VECTOR_DB_PATH = resolve_project_path(
     )
 )
 
-PDF_DIRECTORY.mkdir(parents=True, exist_ok=True)
-VECTOR_DB_PATH.mkdir(parents=True, exist_ok=True)
+PDF_DIRECTORY.mkdir(
+    parents=True,
+    exist_ok=True
+)
+
+VECTOR_DB_PATH.mkdir(
+    parents=True,
+    exist_ok=True
+)
 
 os.environ["PDF_DIRECTORY"] = str(PDF_DIRECTORY)
 os.environ["VECTOR_DB_PATH"] = str(VECTOR_DB_PATH)
 
 
-# Gemini configuration
+# ============================================================
+# RAG ADMIN CONTROL
+# ============================================================
+
+from Rag_controller import (
+    is_rag_enabled,
+    get_rag_settings
+)
+
+
+# ============================================================
+# GEMINI CONFIGURATION
+# ============================================================
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
@@ -74,7 +104,9 @@ LLM_TEMPERATURE = float(
 )
 
 
-# RAG configuration
+# ============================================================
+# RAG CONFIGURATION
+# ============================================================
 
 DEFAULT_TOP_K = int(
     os.getenv("TOP_K", "5")
@@ -93,25 +125,32 @@ CHUNK_OVERLAP = int(
 )
 
 
-# Upload configuration
+# ============================================================
+# UPLOAD CONFIGURATION
+# ============================================================
 
 MAX_UPLOAD_MB = int(
     os.getenv("MAX_UPLOAD_MB", "50")
 )
 
-MAX_CONTENT_LENGTH = MAX_UPLOAD_MB * 1024 * 1024
+MAX_CONTENT_LENGTH = (
+    MAX_UPLOAD_MB * 1024 * 1024
+)
 
 
 # ============================================================
 # RAG MODULES
 # ============================================================
 
-# These modules are used only in RAG mode.
-# Basic mode does not require a FAISS database.
-
 from rag.pdf_loader import load_pdfs
+
 from rag.text_splitter import split_documents
-from rag.vector_store import create_vector_store, load_vector_store
+
+from rag.vector_store import (
+    create_vector_store,
+    load_vector_store
+)
+
 from rag.retriever import MedicalRetriever
 
 
@@ -128,7 +167,7 @@ allowed_origins = [
     origin.strip()
     for origin in os.getenv(
         "CORS_ORIGINS",
-        "https://doctor-appointment-kohl-phi.vercel.app"
+        "http://localhost:5173,https://doctor-appointment-kohl-phi.vercel.app"
     ).split(",")
     if origin.strip()
 ]
@@ -141,8 +180,15 @@ CORS(
             "origins": allowed_origins
         }
     },
-    allow_headers=["Content-Type", "Cache-Control"],
-    methods=["GET", "POST", "OPTIONS"]
+    allow_headers=[
+        "Content-Type",
+        "Cache-Control"
+    ],
+    methods=[
+        "GET",
+        "POST",
+        "OPTIONS"
+    ]
 )
 
 
@@ -237,8 +283,9 @@ STYLE:
 def create_gemini_model():
 
     if not GEMINI_API_KEY:
+
         raise RuntimeError(
-            "GEMINI_API_KEY is missing from the backend .env file."
+            "GEMINI_API_KEY is missing from .env"
         )
 
     return ChatGoogleGenerativeAI(
@@ -258,6 +305,7 @@ def get_gemini_model():
     with gemini_model_lock:
 
         if gemini_model is None:
+
             gemini_model = create_gemini_model()
 
     return gemini_model
@@ -274,13 +322,17 @@ def get_vector_store():
     with vector_store_lock:
 
         if vector_store is not None:
+
             return vector_store
 
         faiss_file = VECTOR_DB_PATH / "index.faiss"
 
         metadata_file = VECTOR_DB_PATH / "index.pkl"
 
-        if not faiss_file.exists() or not metadata_file.exists():
+        if (
+            not faiss_file.exists()
+            or not metadata_file.exists()
+        ):
 
             raise FileNotFoundError(
                 "FAISS database not found. Upload and ingest "
@@ -301,6 +353,7 @@ def get_vector_store():
 def validate_question(data):
 
     if not isinstance(data, dict):
+
         return None, "Request body must be a JSON object."
 
     question = data.get(
@@ -308,7 +361,10 @@ def validate_question(data):
         data.get("message")
     )
 
-    if not isinstance(question, str) or not question.strip():
+    if (
+        not isinstance(question, str)
+        or not question.strip()
+    ):
 
         return None, "Please provide a question."
 
@@ -318,6 +374,7 @@ def validate_question(data):
 def validate_top_k(value):
 
     try:
+
         top_k = int(value)
 
     except (ValueError, TypeError):
@@ -338,9 +395,11 @@ def validate_top_k(value):
 def validate_score_threshold(value):
 
     if value is None:
+
         return None
 
     try:
+
         threshold = float(value)
 
     except (ValueError, TypeError):
@@ -351,8 +410,7 @@ def validate_score_threshold(value):
 
     if (
         threshold < 0
-        or threshold == float("inf")
-        or threshold == float("-inf")
+        or not float("-inf") < threshold < float("inf")
     ):
 
         raise ValueError(
@@ -365,12 +423,15 @@ def validate_score_threshold(value):
 def parse_bool(value, default=None):
 
     if value is None:
+
         return default
 
     if isinstance(value, bool):
+
         return value
 
     if isinstance(value, (int, float)):
+
         return bool(value)
 
     if isinstance(value, str):
@@ -378,9 +439,11 @@ def parse_bool(value, default=None):
         normalized = value.strip().lower()
 
         if normalized in {"1", "true", "yes", "on"}:
+
             return True
 
         if normalized in {"0", "false", "no", "off"}:
+
             return False
 
     raise ValueError(
@@ -485,6 +548,7 @@ Medical excerpts:
 def extract_message_text(content):
 
     if isinstance(content, str):
+
         return content
 
     if isinstance(content, list):
@@ -494,9 +558,13 @@ def extract_message_text(content):
         for item in content:
 
             if isinstance(item, dict):
-                output.append(item.get("text", ""))
+
+                output.append(
+                    item.get("text", "")
+                )
 
             elif isinstance(item, str):
+
                 output.append(item)
 
         return "".join(output)
@@ -533,6 +601,20 @@ def health():
         and (VECTOR_DB_PATH / "index.pkl").exists()
     )
 
+    try:
+
+        rag_settings = get_rag_settings()
+
+        rag_status = rag_settings["enabled"]
+
+        rag_config_available = True
+
+    except Exception:
+
+        rag_status = None
+
+        rag_config_available = False
+
     return jsonify({
 
         "success": True,
@@ -552,12 +634,59 @@ def health():
             "available": faiss_available
         },
 
+        "rag": {
+            "enabled": rag_status,
+            "configuration_available": rag_config_available
+        },
+
         "chat_modes": [
             "basic",
             "rag"
         ]
 
     }), 200
+
+
+# ============================================================
+# RAG STATUS API
+# ============================================================
+
+@app.route("/api/rag/status", methods=["GET"])
+def rag_status():
+
+    try:
+
+        settings = get_rag_settings()
+
+        return jsonify({
+
+            "success": True,
+
+            "enabled": settings["enabled"],
+
+            "message": (
+                "Medical RAG is enabled."
+                if settings["enabled"]
+                else "Medical RAG is disabled."
+            )
+
+        }), 200
+
+    except Exception:
+
+        app.logger.exception(
+            "Unable to retrieve RAG status"
+        )
+
+        return jsonify({
+
+            "success": False,
+
+            "code": "RAG_CONFIG_ERROR",
+
+            "error": "Unable to retrieve RAG configuration."
+
+        }), 503
 
 
 # ============================================================
@@ -572,8 +701,11 @@ def ingest_pdfs():
     if not ingestion_lock.acquire(blocking=False):
 
         return jsonify({
+
             "success": False,
+
             "error": "Another PDF ingestion is already running."
+
         }), 409
 
     try:
@@ -586,8 +718,11 @@ def ingest_pdfs():
         if not uploads:
 
             return jsonify({
+
                 "success": False,
+
                 "error": "Select at least one PDF file to upload."
+
             }), 400
 
         saved_files = []
@@ -595,6 +730,7 @@ def ingest_pdfs():
         for uploaded in uploads:
 
             if not uploaded or not uploaded.filename:
+
                 continue
 
             filename = secure_filename(
@@ -604,10 +740,13 @@ def ingest_pdfs():
             if not filename.lower().endswith(".pdf"):
 
                 return jsonify({
+
                     "success": False,
+
                     "error": (
                         f"Only PDF files are accepted: {filename}"
                     )
+
                 }), 400
 
             uploaded.save(
@@ -619,8 +758,11 @@ def ingest_pdfs():
         if not saved_files:
 
             return jsonify({
+
                 "success": False,
+
                 "error": "No valid PDF files were uploaded."
+
             }), 400
 
         documents = load_pdfs(
@@ -630,8 +772,11 @@ def ingest_pdfs():
         if not documents:
 
             return jsonify({
+
                 "success": False,
+
                 "error": "No readable PDF text was found."
+
             }), 400
 
         chunks = split_documents(
@@ -643,8 +788,11 @@ def ingest_pdfs():
         if not chunks:
 
             return jsonify({
+
                 "success": False,
+
                 "error": "No text chunks were generated from PDFs."
+
             }), 400
 
         new_store = create_vector_store(
@@ -653,6 +801,7 @@ def ingest_pdfs():
         )
 
         with vector_store_lock:
+
             vector_store = new_store
 
         return jsonify({
@@ -676,9 +825,13 @@ def ingest_pdfs():
         )
 
         return jsonify({
+
             "success": False,
+
             "error": "PDF ingestion failed.",
+
             "details": str(error)
+
         }), 500
 
     finally:
@@ -700,12 +853,16 @@ def chat():
     if validation_error:
 
         return jsonify({
+
             "success": False,
+
             "error": validation_error
+
         }), 400
 
-    # Modes: basic / rag
-    # Default: basic
+    # ----------------------------------------
+    # CHAT MODE
+    # ----------------------------------------
 
     mode = str(
         data.get("mode", "basic")
@@ -714,11 +871,16 @@ def chat():
     if mode not in {"basic", "rag"}:
 
         return jsonify({
+
             "success": False,
+
             "error": "mode must be either 'basic' or 'rag'."
+
         }), 400
 
-    # RAG-specific validation
+    # ----------------------------------------
+    # RAG VALIDATION
+    # ----------------------------------------
 
     if mode == "rag":
 
@@ -742,9 +904,16 @@ def chat():
         except (ValueError, TypeError) as error:
 
             return jsonify({
+
                 "success": False,
+
                 "error": str(error)
+
             }), 400
+
+    # ========================================================
+    # STREAMING GENERATOR
+    # ========================================================
 
     @stream_with_context
     def generate():
@@ -752,16 +921,20 @@ def chat():
         request_start = time.perf_counter()
 
         retrieval_ms = 0.0
+
         generation_ms = 0.0
 
         answer = ""
+
         sources = []
+
+        retrieved_count = 0
 
         try:
 
-            # ----------------------------------------
+            # ================================================
             # BASIC CHAT
-            # ----------------------------------------
+            # ================================================
 
             if mode == "basic":
 
@@ -772,23 +945,90 @@ def chat():
                 yield sse_event(
                     "meta",
                     {
+
                         "mode": "basic",
+
                         "question": question,
+
                         "retrieved_count": 0
+
                     }
                 )
 
-            # ----------------------------------------
+            # ================================================
             # MEDICAL RAG CHAT
-            # ----------------------------------------
+            # ================================================
 
             else:
 
+                # --------------------------------------------
+                # CHECK ADMIN RAG CONFIGURATION
+                # --------------------------------------------
+
+                try:
+
+                    rag_enabled = is_rag_enabled()
+
+                except Exception:
+
+                    app.logger.exception(
+                        "RAG configuration check failed"
+                    )
+
+                    yield sse_event(
+                        "error",
+                        {
+
+                            "success": False,
+
+                            "code": "RAG_CONFIG_ERROR",
+
+                            "error": (
+                                "Unable to verify RAG availability."
+                            )
+
+                        }
+                    )
+
+                    return
+
+                # --------------------------------------------
+                # RAG DISABLED
+                # --------------------------------------------
+
+                if not rag_enabled:
+
+                    yield sse_event(
+                        "error",
+                        {
+
+                            "success": False,
+
+                            "code": "RAG_DISABLED",
+
+                            "error": (
+                                "Medical RAG is disabled by Admin."
+                            )
+
+                        }
+                    )
+
+                    return
+
+                # --------------------------------------------
+                # RAG ENABLED: RETRIEVE DOCUMENTS
+                # --------------------------------------------
+
                 retrieved = get_retrieved_context(
+
                     question=question,
+
                     top_k=top_k,
+
                     score_threshold=threshold,
+
                     use_reranking=use_reranking
+
                 )
 
                 retrieval_ms = retrieved[
@@ -799,36 +1039,57 @@ def chat():
                     "sources"
                 ]
 
+                retrieved_count = retrieved[
+                    "retrieved_count"
+                ]
+
                 messages = create_rag_messages(
+
                     question,
+
                     retrieved["context"]
+
                 )
+
+                # --------------------------------------------
+                # SEND METADATA
+                # --------------------------------------------
 
                 yield sse_event(
                     "meta",
                     {
+
                         "mode": "rag",
+
                         "question": question,
-                        "retrieved_count": retrieved[
-                            "retrieved_count"
-                        ],
+
+                        "retrieved_count": retrieved_count,
+
                         "retrieval_time_ms": retrieval_ms,
+
                         "retrieval_metrics": retrieved[
                             "retrieval_metrics"
                         ]
+
                     }
                 )
+
+                # --------------------------------------------
+                # SEND SOURCES
+                # --------------------------------------------
 
                 yield sse_event(
                     "sources",
                     {
+
                         "sources": sources
+
                     }
                 )
 
-            # ----------------------------------------
+            # ================================================
             # GEMINI RESPONSE STREAMING
-            # ----------------------------------------
+            # ================================================
 
             generation_start = time.perf_counter()
 
@@ -847,7 +1108,9 @@ def chat():
                     yield sse_event(
                         "token",
                         {
+
                             "content": text_part
+
                         }
                     )
 
@@ -858,6 +1121,10 @@ def chat():
             total_ms = (
                 time.perf_counter() - request_start
             ) * 1000
+
+            # ================================================
+            # COMPLETED RESPONSE
+            # ================================================
 
             yield sse_event(
                 "done",
@@ -871,7 +1138,7 @@ def chat():
 
                     "sources": sources,
 
-                    "retrieved_count": len(sources),
+                    "retrieved_count": retrieved_count,
 
                     "performance": {
 
@@ -896,6 +1163,7 @@ def chat():
             )
 
         except GeneratorExit:
+
             raise
 
         except FileNotFoundError as error:
@@ -903,13 +1171,17 @@ def chat():
             yield sse_event(
                 "error",
                 {
+
                     "success": False,
+
                     "code": "FAISS_NOT_FOUND",
+
                     "error": str(error)
+
                 }
             )
 
-        except Exception as error:
+        except Exception:
 
             app.logger.exception(
                 "Chat request failed"
@@ -918,11 +1190,19 @@ def chat():
             yield sse_event(
                 "error",
                 {
+
                     "success": False,
-                    "error": "Unable to generate a response.",
-                    "details": str(error)
+
+                    "code": "CHAT_ERROR",
+
+                    "error": "Unable to generate a response."
+
                 }
             )
+
+    # ========================================================
+    # RETURN STREAMING RESPONSE
+    # ========================================================
 
     return Response(
 
@@ -951,8 +1231,11 @@ def chat():
 def not_found(error):
 
     return jsonify({
+
         "success": False,
+
         "error": "Endpoint not found."
+
     }), 404
 
 
@@ -960,10 +1243,13 @@ def not_found(error):
 def file_too_large(error):
 
     return jsonify({
+
         "success": False,
+
         "error": (
             f"Uploaded file exceeds the {MAX_UPLOAD_MB} MB limit."
         )
+
     }), 413
 
 
@@ -975,8 +1261,11 @@ def internal_server_error(error):
     )
 
     return jsonify({
+
         "success": False,
+
         "error": "Internal server error."
+
     }), 500
 
 
