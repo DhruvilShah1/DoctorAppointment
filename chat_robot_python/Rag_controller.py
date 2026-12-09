@@ -9,7 +9,11 @@ from pymongo import MongoClient
 # MONGODB CONFIGURATION
 # ============================================================
 
-MONGO_URI = os.getenv("MONGO_URI")
+MONGO_URI = (
+    os.getenv("MONGO_URI")
+    or os.getenv("MONGODB_URI")
+    or os.getenv("MONGODB_URL")
+)
 
 MONGO_DATABASE = os.getenv(
     "MONGO_DATABASE",
@@ -21,7 +25,7 @@ RAG_COLLECTION = "rag_settings"
 
 if not MONGO_URI:
     raise RuntimeError(
-        "MONGO_URI is missing from Flask .env"
+        "MONGO_URI, MONGODB_URI, or MONGODB_URL is missing from Flask .env"
     )
 
 

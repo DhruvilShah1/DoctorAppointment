@@ -386,18 +386,19 @@ const Chatbot = () => {
         // This matches the Flask RAG /api/chat endpoint.
         body: JSON.stringify({
           question: userText,
+          mode: "rag",
         }),
 
         signal: controller.signal,
       });
 
       if (!response.ok) {
-        const errorBody = await response.text();
+        const errorBody = await response.json().catch(() => null);
 
         throw new Error(
-          `Server error (${response.status}): ${
-            errorBody || response.statusText
-          }`
+          errorBody?.error ??
+          errorBody?.message ??
+          `Server error (${response.status}): ${response.statusText}`
         );
       }
 

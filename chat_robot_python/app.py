@@ -698,6 +698,36 @@ def ingest_pdfs():
 
     global vector_store
 
+    try:
+
+        if not is_rag_enabled():
+
+            return jsonify({
+
+                "success": False,
+
+                "code": "RAG_DISABLED",
+
+                "error": "Medical RAG is disabled by Admin."
+
+            }), 403
+
+    except Exception:
+
+        app.logger.exception(
+            "RAG configuration check failed before PDF ingestion"
+        )
+
+        return jsonify({
+
+            "success": False,
+
+            "code": "RAG_CONFIG_ERROR",
+
+            "error": "Unable to verify RAG availability."
+
+        }), 503
+
     if not ingestion_lock.acquire(blocking=False):
 
         return jsonify({
@@ -883,6 +913,38 @@ def chat():
     # ----------------------------------------
 
     if mode == "rag":
+
+        try:
+
+            rag_enabled = is_rag_enabled()
+
+        except Exception:
+
+            app.logger.exception(
+                "RAG configuration check failed before accepting chat"
+            )
+
+            return jsonify({
+
+                "success": False,
+
+                "code": "RAG_CONFIG_ERROR",
+
+                "error": "Unable to verify RAG availability."
+
+            }), 503
+
+        if not rag_enabled:
+
+            return jsonify({
+
+                "success": False,
+
+                "code": "RAG_DISABLED",
+
+                "error": "Medical RAG is disabled by Admin."
+
+            }), 403
 
         try:
 
