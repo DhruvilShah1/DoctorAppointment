@@ -28,6 +28,7 @@ import BASE_URL from "./LoginRegister/config/api.js";
 import UserSetting from "./LoginRegister/User/UserSetting";
 import QueueJobsPage from './LoginRegister/Doctor/QueueJobsPage.jsx'
 import RagAdminPage from './RagAdminPage.jsx'
+import MainPage from './LandingPage/Pages/MainPage.jsx'
 
 const App = () => {
   
@@ -159,7 +160,12 @@ useEffect(() => {
 
   return (
         <Routes>
-      <Route path="/" element={<UserRegister />} />
+
+<Route path='/' element={<MainPage/>}/>
+
+
+
+      <Route path="/register" element={<UserRegister />} />
             <Route path="/login" element={<UserLogin />} />
 
             <Route path="/unauthorized" element={<Unauthorized/>}/>

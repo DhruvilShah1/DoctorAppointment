@@ -259,7 +259,7 @@ const UserLogin = () => {
             <span
             
             className="text-[#a43b31] font-semibold cursor-pointer"
-            onClick={() => navigate("/")}
+            onClick={() => navigate("/register")}
             >
               Register
             </span>
