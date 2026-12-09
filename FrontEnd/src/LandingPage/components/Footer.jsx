@@ -1,6 +1,10 @@
 import { Activity, ArrowUpRight } from "lucide-react";
+import { useNavigate } from "react-router-dom";
 
 export default function Footer({ onAuth }) {
+
+  const navigate = useNavigate()
+
   return (
     <footer className="bg-[#173f35] text-white">
       <div className="mx-auto grid max-w-7xl gap-10 px-5 py-12 sm:grid-cols-2 sm:py-16 lg:grid-cols-[1.5fr_.8fr_.8fr] lg:px-8">
@@ -40,7 +44,7 @@ export default function Footer({ onAuth }) {
           </p>
           <button
             type="button"
-            onClick={() => onAuth("register")}
+            onClick={() => navigate("/register")}
             className="mt-4 inline-flex items-center gap-2 rounded-full bg-[#dcebd4] px-5 py-3 text-xs font-extrabold text-[#214b39] transition hover:bg-white"
           >
             Get started <ArrowUpRight size={15} />

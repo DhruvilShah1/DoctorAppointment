@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Activity, ArrowUpRight, Menu, X } from "lucide-react";
+import { useNavigate } from "react-router-dom";
 
 const links = [
   ["Care services", "#services"],
@@ -10,10 +11,11 @@ const links = [
 
 export default function Navbar({ onAuth }) {
   const [open, setOpen] = useState(false);
+  const navigate = useNavigate()
 
   function startBooking() {
     setOpen(false);
-    onAuth("register");
+    navigate('/register')
   }
 
   return (
@@ -43,7 +45,7 @@ export default function Navbar({ onAuth }) {
         <div className="hidden items-center gap-2 lg:flex">
           <button
             type="button"
-            onClick={() => onAuth("login")}
+            onClick={() => navigate('/login')}
             className="rounded-full px-5 py-3 text-sm font-bold text-[#38544b] transition hover:bg-[#edf3ed]"
           >
             Log in
@@ -87,7 +89,7 @@ export default function Navbar({ onAuth }) {
               type="button"
               onClick={() => {
                 setOpen(false);
-                onAuth("login");
+                navigate('/login')
               }}
               className="flex-1 rounded-full border border-[#dce6dc] py-3 text-sm font-bold text-[#315448]"
             >

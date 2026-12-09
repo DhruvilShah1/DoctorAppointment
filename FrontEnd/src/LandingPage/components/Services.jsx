@@ -5,6 +5,7 @@ import {
   QrCode,
   Stethoscope,
 } from "lucide-react";
+import { useNavigate } from "react-router-dom";
 
 const services = [
   {
@@ -37,6 +38,8 @@ const services = [
 ];
 
 export default function Services({ onAuth }) {
+
+  const navigate = useNavigate()
   return (
     <section id="services" className="bg-white py-20 sm:py-28">
       <div className="mx-auto max-w-7xl px-5 lg:px-8">
@@ -84,7 +87,7 @@ export default function Services({ onAuth }) {
               </p>
               <button
                 type="button"
-                onClick={() => onAuth("register")}
+                onClick={() => navigate('/login')}
                 className="mt-6 inline-flex items-center gap-2 self-start text-xs font-extrabold text-[#397256] transition group-hover:gap-3"
               >
                 Get started <ArrowUpRight size={15} />
