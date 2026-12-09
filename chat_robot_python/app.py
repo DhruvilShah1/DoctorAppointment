@@ -141,7 +141,7 @@ CORS(
             "origins": allowed_origins
         }
     },
-    allow_headers=["Content-Type"],
+    allow_headers=["Content-Type", "Cache-Control"],
     methods=["GET", "POST", "OPTIONS"]
 )
 
